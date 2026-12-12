@@ -11,7 +11,8 @@
     "format:check": "prettier --check . \"!test/lint-fixtures/**\"",
     "test": "node --test \"test/*.test.mjs\"",
     "test:lint-rules": "bash tools/test-lint-rules.sh",
-    "check": "npm run lint && npm run format:check && npm run test && npm run test:lint-rules"
+    "check:self": "node tools/check.mjs --self",
+    "check": "npm run check:self && npm run lint && npm run format:check && npm run test && npm run test:lint-rules"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",

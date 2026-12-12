@@ -25,3 +25,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+  standards:
+    uses: jconabree/foundry-standards/.github/workflows/check-consumer.yml@STANDARDS_SHA
