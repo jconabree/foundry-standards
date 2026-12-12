@@ -1,0 +1,18 @@
+# Dependabot for jconabree/foundry-standards itself.
+# A bump PR fails `verify` until versions.json is updated in the same PR (self-check).
+version: 2
+updates:
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'daily'
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: 'npm'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    groups:
+      npm:
+        patterns: ['*']

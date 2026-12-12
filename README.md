@@ -1,23 +1,45 @@
 # foundry-standards
 
-Single source of the shared standards files used by the Foundry VTT module repos. Edit files here, then run `tools/sync` to propagate them. Do not edit the copies in consumer repos.
+Single source of the shared standards files used by the Foundry VTT module repos: Claude rules and settings, lint/format config, CI and Dependabot config. Edit files here, then run `node tools/sync.mjs` to propagate them. Do not edit the copies in consumer repos.
 
 ## Synced files
 
 Consumer path <- standards path:
 
-- `.claude/rules/<r>.md` <- `claude/rules/<r>.md` for `foundry-api`, `security`, `code-quality`, `git-workflow`, `release-manifest`, `templates-i18n-css`
-- `.claude/settings.json` <- `claude/settings.json`
-- `eslint.config.mjs`, `.prettierrc.json`, `.prettierignore`, `.editorconfig` <- `tooling/<same>`
-- `.github/workflows/ci.yml`, `.github/dependabot.yml` <- `tooling/.github/<same>`
+| Consumer path                                                                       | Standards path                                |
+| ----------------------------------------------------------------------------------- | --------------------------------------------- |
+| `.claude/rules/<r>.md` for `foundry-api`, `security`, `code-quality`, `git-workflow`, `release-manifest`, `templates-i18n-css` | `claude/rules/<r>.md`                         |
+| `.claude/settings.json`                                                             | `claude/settings.json`                        |
+| `eslint.config.mjs`, `.prettierrc.json`, `.prettierignore`, `.editorconfig`         | `tooling/<same>`                              |
+| `.github/workflows/ci.yml`, `.github/dependabot.yml`                                | `tooling/.github/<same>`                      |
 
-`tooling/.github/workflows/ci.yml` contains `@STANDARDS_SHA`, replaced in consumers by the pinned sha from `.standards`.
+Each consumer also has a `.standards` file: one line holding the 40-character sha of the standards commit it was synced from. `tooling/.github/workflows/ci.yml` contains the literal `@STANDARDS_SHA`; sync replaces it with that sha in the consumer copy. The consumer's CI `standards` job calls the reusable workflow `.github/workflows/check-consumer.yml` at that sha, which checks out the pinned standards and runs `tools/check.mjs` against the consumer (synced files identical, `.standards` valid, `devDependencies` match `versions.json`, paths mentioned in `CLAUDE.md` exist).
 
 ## Consumers
 
-Listed in `consumers.json`. `versions.json` holds the exact `devDependencies` specs consumers must use.
+Listed in `consumers.json`: `foundry-getting-lost`, `foundry-rotate-scene`, `foundry-wled` (cloned from GitHub into temp dirs) and `foundry-dnd-bridge` (`remote: false`: a local branch is committed only if its checkout is clean; nothing is pushed).
+
+`versions.json` holds the exact `devDependencies` spec each tool must have in consumers. A package is checked only if the consumer lists it.
+
+## Changing a standard
+
+1. Branch here, edit the file under `claude/` or `tooling/`, update `CHANGELOG.md`, run `npm run check`, open a PR.
+2. Merge, and make sure local `main` is clean and equals `origin/main` (sync refuses otherwise, because the pinned sha must exist on GitHub).
+3. Run `node tools/sync.mjs` (add `--dry-run` to preview, repo names to limit, `--co-author "<Name> <email>"` to add a commit trailer). For each remote consumer it opens or updates one PR on branch `chore/standards-<short sha>`.
+
+Sync is run by the maintainer only, never against live module mounts: remote consumers use temp clones.
+
+## Bumping tool versions
+
+1. Dependabot opens a bump PR here (npm weekly, actions daily). It changes `package.json` and the lockfile only, so `verify` fails: the self-check requires `versions.json` to equal `package.json` `devDependencies`.
+2. Update `versions.json` in the same PR and push. `verify` goes green. Merge.
+3. Run `node tools/sync.mjs`. Consumer PRs update `.standards` and the synced files.
+4. Consumer `devDependencies` are not changed by sync. Each consumer PR's `standards` check fails and prints the `npm install -D <pkg>@<version>` command; run it on the PR branch and push.
+
+Consumers' Dependabot ignores every `versions.json` package, so versions only move through this flow.
 
 ## Development
 
-- `npm run check` runs lint, format check, unit tests and the lint-rule fixture tests.
+- `npm run check` runs the self-check (`node tools/check.mjs --self`), lint, format check, unit tests and the lint-rule fixture tests. It is what the `verify` workflow runs.
+- Check a consumer checkout locally: `node tools/check.mjs <consumer-dir> --standards .`.
 - `test/lint-fixtures/` holds fixtures verifying the shared ESLint config; the root `eslint.config.mjs` and friends are copies of `tooling/` so this repo lints itself with the shared config.
