@@ -160,7 +160,7 @@ async function syncLocal(ctx, consumer) {
         throw new Error(`${cwd} has uncommitted or staged changes; commit or stash first`);
     }
     const exists = await run('git', ['-C', cwd, 'rev-parse', '--verify', '--quiet', branch]);
-    await git(exists.code === 0 ? ['checkout', branch] : ['checkout', '-b', branch]);
+    await git(exists.code === 0 ? ['checkout', branch] : ['checkout', '-b', branch, 'main']);
     const paths = writeSynced(cwd, standardsDir, sha);
     const { stat } = await stage(git, paths, 'HEAD');
     if (stat === '') return { status: 'current', detail: 'already in sync' };
@@ -178,7 +178,17 @@ export async function sync({
     coAuthor,
 }) {
     const consumers = JSON.parse(readFileSync(join(standardsDir, 'consumers.json'), 'utf8'));
-    const selected = selectConsumers(consumers, repos);
+    const named = repos?.length > 0;
+    const selected = selectConsumers(consumers, repos).filter((c) => named || c.remote);
+    const skipped = named
+        ? []
+        : consumers
+              .filter((c) => !c.remote)
+              .map((c) => ({
+                  repo: c.repo,
+                  status: 'skipped',
+                  detail: 'local-only; name it explicitly',
+              }));
     const sha = await preflight(run, standardsDir);
     const root = tmpRoot ?? mkdtempSync(join(tmpdir(), 'standards-sync-'));
     const ctx = {
@@ -202,7 +212,7 @@ export async function sync({
         }
     }
     if (!tmpRoot) rmSync(root, { recursive: true, force: true });
-    return results;
+    return [...results, ...skipped];
 }
 
 async function main(argv) {

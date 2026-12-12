@@ -17,7 +17,9 @@ Each consumer also has a `.standards` file: one line holding the 40-character sh
 
 ## Consumers
 
-Listed in `consumers.json`: `foundry-getting-lost`, `foundry-rotate-scene`, `foundry-wled` (cloned from GitHub into temp dirs) and `foundry-dnd-bridge` (`remote: false`: a local branch is committed only if its checkout is clean; nothing is pushed).
+Listed in `consumers.json`: `foundry-getting-lost`, `foundry-rotate-scene`, `foundry-wled` (cloned from GitHub into temp dirs) and `foundry-dnd-bridge` (`remote: false`: local-only).
+
+`node tools/sync.mjs` with no repo names syncs only the remote consumers; local-only consumers are reported as `skipped` and are synced only when named explicitly (`node tools/sync.mjs foundry-dnd-bridge`). For a named local consumer, sync requires a clean tree, then creates the branch `chore/standards-<short sha>` from its `main` (not the current HEAD) and commits the synced files there; nothing is pushed.
 
 `versions.json` holds the exact `devDependencies` spec each tool must have in consumers. A package is checked only if the consumer lists it.
 

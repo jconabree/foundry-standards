@@ -150,6 +150,28 @@ describe('sync', () => {
         assert.ok(f.calls.some((c) => c.args[0] === '-C' && c.args.includes('commit')));
     });
 
+    it('no repo names -> remote:false consumers are skipped, remotes still synced', async () => {
+        const f = fakeRunner();
+        const res = await sync(opts(f, { repos: [] }));
+        const local = res.find((r) => r.repo === 'jconabree/foundry-dnd-bridge');
+        assert.equal(local.status, 'skipped');
+        assert.equal(local.detail, 'local-only; name it explicitly');
+        assert.equal(res.filter((r) => r.status === 'pr').length, 3);
+        assert.equal(
+            f.has((c) => c.args[0] === '-C'),
+            false,
+        );
+    });
+
+    it('named local consumer branches from main, not current HEAD', async () => {
+        const f = fakeRunner();
+        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        await sync(o);
+        const co = f.calls.find((c) => c.args.includes('checkout'));
+        assert.deepEqual(co.args.slice(-3), ['-b', BRANCH, 'main']);
+    });
+
     it('local checkout with uncommitted changes -> failed, nothing written or committed', async () => {
         const f = fakeRunner({ localStatus: ' M src/x.js\n' });
         const o = opts(f, { repos: ['foundry-dnd-bridge'] });

@@ -13,7 +13,7 @@ Source of truth for shared Claude rules, lint/format config and CI files used by
 - `npm run check`: self-check, lint, format check, tests, lint-rule fixtures. Must exit 0.
 - `node tools/check.mjs --self`: validates this repo (rules, `versions.json` vs `package.json`, `PIN_TOKEN` in `tooling/.github/workflows/ci.yml`).
 - `node tools/check.mjs <consumer-dir> --standards .`: checks a consumer checkout.
-- `node tools/sync.mjs [repo...] [--dry-run] [--co-author "<Name> <email>"]`: propagates to consumers.
+- `node tools/sync.mjs [repo...] [--dry-run] [--co-author "<Name> <email>"]`: propagates to consumers. With no repo names, `remote: false` consumers are skipped; name them explicitly. A named local consumer gets its branch from `main` after a clean-tree check.
 
 ## Layout
 
