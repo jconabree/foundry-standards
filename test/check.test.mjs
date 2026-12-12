@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,6 +11,8 @@ const STANDARDS = resolve(import.meta.dirname, '..');
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
 const dirs = [];
+const execHead = () =>
+    spawnSync('git', ['-C', STANDARDS, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
 
 function consumer(overrides) {
     const dir = makeConsumer(STANDARDS, SHA, overrides);
@@ -23,7 +26,7 @@ const pkg = (devDependencies) => JSON.stringify({ scripts: { lint: 'x' }, devDep
 function standardsCopy() {
     const dir = mkdtempSync(join(tmpdir(), 'standards-'));
     dirs.push(dir);
-    for (const p of ['claude', 'tooling', 'package.json', 'versions.json']) {
+    for (const p of ['claude', 'tooling', '.github', 'package.json', 'versions.json']) {
         cpSync(join(STANDARDS, p), join(dir, p), { recursive: true });
     }
     return dir;
@@ -191,5 +194,78 @@ describe('checkStandards', () => {
         const f = checkStandards(dir).join('\n');
         assert.match(f, /settings\.json is not valid JSON/);
         assert.match(f, /@STANDARDS_SHA/);
+    });
+});
+
+describe('checkStandards action pins and ignores', () => {
+    const ciPath = 'tooling/.github/workflows/ci.yml';
+    const edit = (dir, rel, fn) => {
+        const p = join(dir, rel);
+        writeFileSync(p, fn(readFileSync(p, 'utf8')));
+    };
+
+    it('flags ci.yml pin differing from verify.yml', () => {
+        const dir = standardsCopy();
+        edit(dir, ciPath, (t) =>
+            t.replaceAll(/actions\/checkout@[0-9a-f]{40}/g, `actions/checkout@${'e'.repeat(40)}`),
+        );
+        assert.match(
+            checkStandards(dir).join('\n'),
+            /actions\/checkout pin in tooling\/\.github\/workflows\/ci\.yml/,
+        );
+    });
+
+    it('flags check-consumer.yml pin differing from verify.yml', () => {
+        const dir = standardsCopy();
+        edit(dir, '.github/workflows/check-consumer.yml', (t) =>
+            t.replaceAll(
+                /actions\/setup-node@[0-9a-f]{40}/g,
+                `actions/setup-node@${'e'.repeat(40)}`,
+            ),
+        );
+        assert.match(
+            checkStandards(dir).join('\n'),
+            /actions\/setup-node pin in \.github\/workflows\/check-consumer\.yml/,
+        );
+    });
+
+    it('flags dependabot npm ignore list differing from versions.json', () => {
+        const dir = standardsCopy();
+        edit(dir, 'tooling/.github/dependabot.yml', (t) =>
+            t.replace("      - dependency-name: 'globals'\n", ''),
+        );
+        assert.match(checkStandards(dir).join('\n'), /dependabot\.yml npm ignore.*globals/);
+    });
+
+    it('flags missing github-actions ignore', () => {
+        const dir = standardsCopy();
+        edit(dir, 'tooling/.github/dependabot.yml', (t) =>
+            t.replace("      - dependency-name: 'actions/setup-node'\n", ''),
+        );
+        assert.match(checkStandards(dir).join('\n'), /github-actions ignore.*actions\/setup-node/);
+    });
+});
+
+describe('check CLI summary line', () => {
+    const cli = (dir) =>
+        spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), dir, '--standards', STANDARDS], {
+            encoding: 'utf8',
+        });
+
+    it('prints OK <dir> after the always-loaded line when clean', () => {
+        const dir = makeConsumer(STANDARDS, execHead());
+        dirs.push(dir);
+        const r = cli(dir);
+        const lines = r.stdout.trim().split('\n');
+        assert.match(lines.at(-2), /^always-loaded lines: \d+$/);
+        assert.equal(lines.at(-1), `OK ${dir}`);
+        assert.equal(r.status, 0);
+    });
+
+    it('prints N failure(s) when failing', () => {
+        const dir = consumer({ 'eslint.config.mjs': null, '.standards': null });
+        const r = cli(dir);
+        assert.match(r.stdout.trim().split('\n').at(-1), /^\d+ failure\(s\)$/);
+        assert.equal(r.status, 1);
     });
 });

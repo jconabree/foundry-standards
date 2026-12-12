@@ -47,6 +47,76 @@ function frontmatterProblems(lines) {
     return problems;
 }
 
+const PIN_RE = /uses:\s*([^\s@]+)@([0-9a-f]{40})\b/g;
+const MANAGED_ACTIONS = ['actions/checkout', 'actions/setup-node', 'jconabree/foundry-standards'];
+const FVTT_TYPES = '@league-of-foundry-developers/fvtt-types';
+const VERIFY_PATH = '.github/workflows/verify.yml';
+
+function pinsOf(text) {
+    return [...text.matchAll(PIN_RE)].map((m) => [m[1], m[2]]);
+}
+
+function checkActionPins(standardsDir, failures) {
+    const verify = join(standardsDir, VERIFY_PATH);
+    if (!existsSync(verify)) {
+        failures.push(`${VERIFY_PATH} missing`);
+        return;
+    }
+    const expected = new Map(pinsOf(readFileSync(verify, 'utf8')));
+    const others = [`tooling/${CI_PATH}`, '.github/workflows/check-consumer.yml'];
+    for (const rel of others) {
+        const path = join(standardsDir, rel);
+        if (!existsSync(path)) continue;
+        for (const [action, sha] of pinsOf(readFileSync(path, 'utf8'))) {
+            if (expected.get(action) !== sha) {
+                failures.push(
+                    fail(
+                        `${action} pin in ${rel} (${sha}) differs from ${VERIFY_PATH} (${expected.get(action) ?? 'none'})`,
+                        `bump ${rel} to the same pin in the same PR`,
+                    ),
+                );
+            }
+        }
+    }
+}
+
+function ignoresByEcosystem(text) {
+    const result = {};
+    for (const block of text.split(/^ {2}- (?=package-ecosystem:)/m).slice(1)) {
+        const eco = /^package-ecosystem:\s*'?([\w-]+)'?/.exec(block)?.[1];
+        const names = [...block.matchAll(/dependency-name:\s*'?([^'\s]+)'?/g)].map((m) => m[1]);
+        if (eco) result[eco] = new Set(names);
+    }
+    return result;
+}
+
+function checkDependabot(standardsDir, versions, failures) {
+    const rel = 'tooling/.github/dependabot.yml';
+    const path = join(standardsDir, rel);
+    if (!existsSync(path)) return;
+    const ignores = ignoresByEcosystem(readFileSync(path, 'utf8'));
+    if (versions) {
+        const npm = ignores.npm ?? new Set();
+        npm.delete(FVTT_TYPES);
+        const keys = new Set(Object.keys(versions));
+        const missing = [...keys].filter((k) => !npm.has(k));
+        const extra = [...npm].filter((k) => !keys.has(k));
+        if (missing.length || extra.length) {
+            failures.push(
+                fail(
+                    `${rel} npm ignore differs from versions.json (missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`,
+                    'keep the ignore list equal to the versions.json keys',
+                ),
+            );
+        }
+    }
+    const actions = ignores['github-actions'] ?? new Set();
+    const missing = MANAGED_ACTIONS.filter((a) => !actions.has(a));
+    if (missing.length) {
+        failures.push(`${rel} github-actions ignore is missing: ${missing.join(', ')}`);
+    }
+}
+
 export function checkStandards(standardsDir) {
     const failures = [];
     const versions = readJson(join(standardsDir, 'versions.json'));
@@ -105,6 +175,8 @@ export function checkStandards(standardsDir) {
         if (!existsSync(join(standardsDir, pair.standards)))
             failures.push(`${pair.standards} missing`);
     }
+    checkActionPins(standardsDir, failures);
+    checkDependabot(standardsDir, versions, failures);
     return failures;
 }
 
@@ -277,6 +349,8 @@ function main(argv) {
     for (const f of result.failures) out(`FAIL: ${f}`);
     for (const w of result.warnings) out(`WARN: ${w}`);
     out(`always-loaded lines: ${result.alwaysLoadedLines}`);
+    const n = result.failures.length;
+    out(n === 0 ? `OK ${resolve(rest[0])}` : `${n} failure(s)`);
     return result.failures.length === 0 ? 0 : 1;
 }
 
