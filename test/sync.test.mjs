@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { cpSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { sync } from '../tools/sync.mjs';
+import { makeConsumer, removeDir } from './helpers/make-consumer.mjs';
+
+const STANDARDS = resolve(import.meta.dirname, '..');
+const NEW_SHA = 'c'.repeat(40);
+const OLD_SHA = 'd'.repeat(40);
+const BRANCH = 'chore/standards-ccccccc';
+const dirs = [];
+const track = (d) => {
+    dirs.push(d);
+    return d;
+};
+after(() => dirs.forEach(removeDir));
+
+// Fake runner: records every call and simulates git/gh. Clone copies a fixture consumer into place.
+function fakeRunner({
+    status = '',
+    branches = '  origin/main\n',
+    diff = ' ci.yml | 2 +-\n',
+    names = '.github/workflows/ci.yml\n.standards\n',
+    remoteBranch = false,
+    prs = '[]',
+    failClone = [],
+    cloneSha = OLD_SHA,
+} = {}) {
+    const calls = [];
+    const written = {};
+    const run = async (cmd, args, opts = {}) => {
+        calls.push({ cmd, args, cwd: opts.cwd, input: opts.input });
+        const line = `${cmd} ${args.join(' ')}`;
+        const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+        if (line === 'git status --porcelain' && opts.cwd === STANDARDS) return ok(status);
+        if (line === 'git branch -r --contains HEAD') return ok(branches);
+        if (line === 'git rev-parse HEAD') return ok(`${NEW_SHA}\n`);
+        if (cmd === 'gh' && args[0] === 'repo') {
+            if (failClone.includes(args[2])) return { code: 1, stdout: '', stderr: 'no access' };
+            cpSync(track(makeConsumer(STANDARDS, cloneSha)), args[3], { recursive: true });
+            written.ci = () => readFileSync(join(args[3], '.github/workflows/ci.yml'), 'utf8');
+            written.pin = () => readFileSync(join(args[3], '.standards'), 'utf8');
+            return ok();
+        }
+        if (args[0] === 'ls-remote') return ok(remoteBranch ? `abc\trefs/heads/${BRANCH}\n` : '');
+        if (line.includes('diff --cached --stat')) return ok(diff);
+        if (line.includes('diff --cached --name-only')) return ok(names);
+        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return ok(prs);
+        if (line.endsWith('status --porcelain')) return ok(' M x\n');
+        if (args.includes('rev-parse') && args.includes('--verify')) {
+            return { code: remoteBranch ? 0 : 1, stdout: '', stderr: '' };
+        }
+        return ok('');
+    };
+    const has = (pred) => calls.some(pred);
+    const gitSub = (name) => has((c) => c.cmd === 'git' && c.args.includes(name));
+    const ghSub = (a, b) => has((c) => c.cmd === 'gh' && c.args[0] === a && c.args[1] === b);
+    return { run, calls, written, has, gitSub, ghSub };
+}
+
+const opts = (fake, extra = {}) => ({
+    standardsDir: STANDARDS,
+    umbrellaDir: track(makeConsumer(STANDARDS, OLD_SHA)),
+    tmpRoot: track(makeConsumer(STANDARDS, OLD_SHA, {})),
+    run: fake.run,
+    repos: ['foundry-wled'],
+    ...extra,
+});
+
+describe('sync', () => {
+    it('current repo -> status current, no push, no pr create', async () => {
+        const f = fakeRunner({ diff: '' });
+        const [r] = await sync(opts(f));
+        assert.equal(r.status, 'current');
+        assert.equal(f.gitSub('push'), false);
+        assert.equal(f.ghSub('pr', 'create'), false);
+    });
+
+    it('out of date -> pushes the branch and creates one PR', async () => {
+        const f = fakeRunner();
+        const [r] = await sync(opts(f));
+        assert.equal(r.status, 'pr');
+        const push = f.calls.find((c) => c.args.includes('push'));
+        assert.deepEqual(push.args.slice(-3), ['-u', 'origin', BRANCH]);
+        const creates = f.calls.filter((c) => c.cmd === 'gh' && c.args[1] === 'create');
+        assert.equal(creates.length, 1);
+        const a = creates[0].args;
+        assert.equal(a[a.indexOf('--title') + 1], 'Sync standards to ccccccc');
+        assert.equal(a[a.indexOf('--base') + 1], 'main');
+        const body = a[a.indexOf('--body') + 1];
+        assert.match(body, /compare\/d{40}\.\.\.c{40}/);
+        assert.match(body, /\.github\/workflows\/ci\.yml/);
+        assert.match(
+            body,
+            /🤖 Generated with \[Claude Code\]\(https:\/\/claude\.com\/claude-code\)$/,
+        );
+        const commit = f.calls.find((c) => c.args.includes('commit'));
+        assert.match(commit.args.join('\n'), /Sync standards to ccccccc/);
+        assert.match(commit.args.join('\n'), /Co-Authored-By: .+ <noreply@anthropic\.com>/);
+    });
+
+    it('existing PR -> gh pr edit, no gh pr create', async () => {
+        const f = fakeRunner({ remoteBranch: true, prs: '[{"number":7}]' });
+        const [r] = await sync(opts(f));
+        assert.equal(r.status, 'pr');
+        assert.equal(f.ghSub('pr', 'edit'), true);
+        assert.equal(f.ghSub('pr', 'create'), false);
+        assert.ok(
+            f.calls.some((c) => c.args.includes('checkout') && c.args.includes(`origin/${BRANCH}`)),
+        );
+    });
+
+    it('one repo clone fails -> failed, next repo still processed', async () => {
+        const f = fakeRunner({ failClone: ['jconabree/foundry-wled'] });
+        const res = await sync(opts(f, { repos: ['foundry-wled', 'foundry-rotate-scene'] }));
+        assert.deepEqual(
+            res.map((r) => [r.repo, r.status]),
+            [
+                ['jconabree/foundry-rotate-scene', 'pr'],
+                ['jconabree/foundry-wled', 'failed'],
+            ],
+        );
+        assert.match(res[1].detail, /no access/);
+    });
+
+    it('remote:false -> no gh calls, branch status, no push', async () => {
+        const f = fakeRunner();
+        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        const [r] = await sync(o);
+        assert.equal(r.status, 'branch');
+        assert.equal(
+            f.has((c) => c.cmd === 'gh'),
+            false,
+        );
+        assert.equal(f.gitSub('push'), false);
+        assert.ok(f.calls.some((c) => c.args[0] === '-C' && c.args.includes('commit')));
+    });
+
+    it('dryRun -> no commit, push or pr calls', async () => {
+        const f = fakeRunner();
+        const [r] = await sync(opts(f, { dryRun: true }));
+        assert.equal(r.status, 'dry-run');
+        for (const s of ['commit', 'push']) assert.equal(f.gitSub(s), false);
+        assert.equal(f.ghSub('pr', 'create'), false);
+        assert.match(r.detail, /ci\.yml/);
+    });
+
+    it('dirty standards checkout -> throws /uncommitted/ before any clone', async () => {
+        const f = fakeRunner({ status: ' M tooling/x\n' });
+        await assert.rejects(sync(opts(f)), /uncommitted/);
+        assert.equal(f.ghSub('repo', 'clone'), false);
+    });
+
+    it('HEAD not on origin/main -> throws /not pushed/', async () => {
+        const f = fakeRunner({ branches: '  origin/other\n' });
+        await assert.rejects(sync(opts(f)), /not pushed/);
+        assert.equal(f.ghSub('repo', 'clone'), false);
+    });
+
+    it('ci.yml is written with @<sha> and .standards with the sha', async () => {
+        const f = fakeRunner();
+        await sync(opts(f));
+        const ci = f.written.ci();
+        assert.ok(ci.includes(`@${NEW_SHA}`));
+        assert.ok(!ci.includes('@STANDARDS_SHA'));
+        assert.equal(f.written.pin(), `${NEW_SHA}\n`);
+    });
+});
