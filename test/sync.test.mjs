@@ -26,6 +26,7 @@ function fakeRunner({
     prs = '[]',
     failClone = [],
     cloneSha = OLD_SHA,
+    localStatus = '',
 } = {}) {
     const calls = [];
     const written = {};
@@ -47,7 +48,9 @@ function fakeRunner({
         if (line.includes('diff --cached --stat')) return ok(diff);
         if (line.includes('diff --cached --name-only')) return ok(names);
         if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return ok(prs);
-        if (line.endsWith('status --porcelain')) return ok(' M x\n');
+        if (line.endsWith('status --porcelain')) return ok(localStatus);
+        if (line.endsWith('diff --cached --quiet')) return { code: 1, stdout: '', stderr: '' };
+        if (line === 'git show origin/main:.standards') return ok(`${OLD_SHA}\n`);
         if (args.includes('rev-parse') && args.includes('--verify')) {
             return { code: remoteBranch ? 0 : 1, stdout: '', stderr: '' };
         }
@@ -79,7 +82,7 @@ describe('sync', () => {
 
     it('out of date -> pushes the branch and creates one PR', async () => {
         const f = fakeRunner();
-        const [r] = await sync(opts(f));
+        const [r] = await sync(opts(f, { coAuthor: 'Bot <bot@example.com>' }));
         assert.equal(r.status, 'pr');
         const push = f.calls.find((c) => c.args.includes('push'));
         assert.deepEqual(push.args.slice(-3), ['-u', 'origin', BRANCH]);
@@ -97,7 +100,7 @@ describe('sync', () => {
         );
         const commit = f.calls.find((c) => c.args.includes('commit'));
         assert.match(commit.args.join('\n'), /Sync standards to ccccccc/);
-        assert.match(commit.args.join('\n'), /Co-Authored-By: .+ <noreply@anthropic\.com>/);
+        assert.match(commit.args.join('\n'), /Co-Authored-By: Bot <bot@example\.com>/);
     });
 
     it('existing PR -> gh pr edit, no gh pr create', async () => {
@@ -106,6 +109,15 @@ describe('sync', () => {
         assert.equal(r.status, 'pr');
         assert.equal(f.ghSub('pr', 'edit'), true);
         assert.equal(f.ghSub('pr', 'create'), false);
+        const edit = f.calls.find((c) => c.cmd === 'gh' && c.args[1] === 'edit');
+        assert.match(edit.args[edit.args.indexOf('--body') + 1], /compare\/d{40}\.\.\.c{40}/);
+        for (const c of f.calls.filter((x) => x.args.includes('push'))) {
+            assert.ok(!c.args.includes('--force') && !c.args.includes('-f'));
+            assert.ok(!c.args.includes('main'));
+        }
+        for (const c of f.calls.filter((x) => x.args.includes('commit'))) {
+            assert.ok(!c.args.includes('main'));
+        }
         assert.ok(
             f.calls.some((c) => c.args.includes('checkout') && c.args.includes(`origin/${BRANCH}`)),
         );
@@ -136,6 +148,40 @@ describe('sync', () => {
         );
         assert.equal(f.gitSub('push'), false);
         assert.ok(f.calls.some((c) => c.args[0] === '-C' && c.args.includes('commit')));
+    });
+
+    it('local checkout with uncommitted changes -> failed, nothing written or committed', async () => {
+        const f = fakeRunner({ localStatus: ' M src/x.js\n' });
+        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
+        const [r] = await sync(o);
+        assert.equal(r.status, 'failed');
+        assert.match(r.detail, /uncommitted/);
+        assert.equal(f.gitSub('commit'), false);
+        assert.equal(f.gitSub('checkout'), false);
+    });
+
+    it('local commit is limited to synced paths', async () => {
+        const f = fakeRunner();
+        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        await sync(o);
+        const commit = f.calls.find((c) => c.args.includes('commit'));
+        assert.ok(commit.args.includes('--'));
+        assert.ok(commit.args.includes('.standards'));
+    });
+
+    it('non-JSON gh pr list output -> failed and nothing pushed', async () => {
+        const f = fakeRunner({ prs: 'not json' });
+        const [r] = await sync(opts(f));
+        assert.equal(r.status, 'failed');
+        assert.equal(f.gitSub('push'), false);
+    });
+
+    it('no coAuthor -> no trailer; coAuthor -> trailer', async () => {
+        const f = fakeRunner();
+        await sync(opts(f));
+        const msg = f.calls.find((c) => c.args.includes('commit')).args.join('\n');
+        assert.ok(!msg.includes('Co-Authored-By'));
     });
 
     it('dryRun -> no commit, push or pr calls', async () => {

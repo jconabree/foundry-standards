@@ -8,7 +8,6 @@ import { checkConsumer } from './check.mjs';
 import { SYNCED, expectedContent } from './lib/synced-files.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TRAILER = 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>';
 const ATTRIBUTION = '🤖 Generated with [Claude Code](https://claude.com/claude-code)';
 const STANDARDS_URL = 'https://github.com/jconabree/foundry-standards';
 
@@ -51,13 +50,9 @@ function selectConsumers(consumers, names) {
     return consumers.filter((c) => names.some((n) => c.dir === n || c.repo === n));
 }
 
-function readOldPin(dir) {
-    try {
-        const text = readFileSync(join(dir, '.standards'), 'utf8');
-        return /^[0-9a-f]{40}\n$/.test(text) ? text.trim() : undefined;
-    } catch {
-        return undefined;
-    }
+async function readOldPin(git) {
+    const r = await git(['show', 'origin/main:.standards']).catch(() => '');
+    return /^[0-9a-f]{40}\n$/.test(r) ? r.trim() : undefined;
 }
 
 function writeSynced(dir, standardsDir, sha) {
@@ -95,9 +90,17 @@ async function stage(git, paths, base) {
     return { stat, files };
 }
 
-async function commitIfNeeded(git, shortSha) {
-    if ((await git(['status', '--porcelain'])).trim() === '') return;
-    await git(['commit', '-m', `Sync standards to ${shortSha}\n\n${TRAILER}`]);
+async function commitIfNeeded(run, gitArgs, { shortSha, coAuthor }, paths = []) {
+    const quiet = await run(
+        'git',
+        [...gitArgs.prefix, 'diff', '--cached', '--quiet'],
+        gitArgs.opts,
+    );
+    if (quiet.code === 0) return;
+    const trailer = coAuthor ? `\n\nCo-Authored-By: ${coAuthor}` : '';
+    const message = `Sync standards to ${shortSha}${trailer}`;
+    const tail = paths.length ? ['--', ...paths] : [];
+    await must(run, 'git', [...gitArgs.prefix, 'commit', '-m', message, ...tail], gitArgs.opts);
 }
 
 async function syncRemote(ctx, consumer) {
@@ -108,20 +111,21 @@ async function syncRemote(ctx, consumer) {
     const remote = await git(['ls-remote', '--heads', 'origin', branch]);
     if (remote.trim() !== '') await git(['checkout', '-B', branch, `origin/${branch}`]);
     else await git(['checkout', '-b', branch, 'origin/main']);
-    const oldPin = readOldPin(cwd);
+    const oldPin = await readOldPin(git);
     const paths = writeSynced(cwd, standardsDir, sha);
     const { stat, files } = await stage(git, paths, 'origin/main');
     if (stat === '') return { status: 'current', detail: 'already in sync' };
     if (dryRun) return { status: 'dry-run', detail: stat };
-    await commitIfNeeded(git, shortSha);
-    await git(['push', '-u', 'origin', branch]);
+    await commitIfNeeded(run, { prefix: [], opts: { cwd } }, ctx);
     const mismatches = checkConsumer(cwd, { standardsDir }).failures.filter((f) =>
         f.includes('npm install -D'),
     );
     const body = prBody({ files, oldPin, sha, mismatches });
+    // Parse before pushing so unusable gh output fails the repo without leaving a pushed branch.
     const list = JSON.parse(
         await must(run, 'gh', ['pr', 'list', '--head', branch, '--json', 'number'], { cwd }),
     );
+    await git(['push', '-u', 'origin', branch]);
     if (list.length > 0) {
         const n = String(list[0].number);
         await must(run, 'gh', ['pr', 'edit', n, '--body', body], { cwd });
@@ -148,20 +152,31 @@ async function syncRemote(ctx, consumer) {
 }
 
 async function syncLocal(ctx, consumer) {
-    const { run, standardsDir, sha, branch, shortSha, dryRun, umbrellaDir } = ctx;
+    const { run, standardsDir, sha, branch, dryRun, umbrellaDir } = ctx;
     const cwd = join(umbrellaDir, consumer.dir);
     const git = (args) => must(run, 'git', ['-C', cwd, ...args]);
     if (dryRun) return { status: 'dry-run', detail: `would commit ${branch} in ${cwd}` };
+    if ((await git(['status', '--porcelain'])).trim() !== '') {
+        throw new Error(`${cwd} has uncommitted or staged changes; commit or stash first`);
+    }
     const exists = await run('git', ['-C', cwd, 'rev-parse', '--verify', '--quiet', branch]);
     await git(exists.code === 0 ? ['checkout', branch] : ['checkout', '-b', branch]);
     const paths = writeSynced(cwd, standardsDir, sha);
     const { stat } = await stage(git, paths, 'HEAD');
     if (stat === '') return { status: 'current', detail: 'already in sync' };
-    await commitIfNeeded(git, shortSha);
+    await commitIfNeeded(run, { prefix: ['-C', cwd] }, ctx, paths);
     return { status: 'branch', detail: `committed on ${branch} (not pushed)` };
 }
 
-export async function sync({ standardsDir, repos, dryRun = false, run, tmpRoot, umbrellaDir }) {
+export async function sync({
+    standardsDir,
+    repos,
+    dryRun = false,
+    run,
+    tmpRoot,
+    umbrellaDir,
+    coAuthor,
+}) {
     const consumers = JSON.parse(readFileSync(join(standardsDir, 'consumers.json'), 'utf8'));
     const selected = selectConsumers(consumers, repos);
     const sha = await preflight(run, standardsDir);
@@ -173,6 +188,7 @@ export async function sync({ standardsDir, repos, dryRun = false, run, tmpRoot, 
         shortSha: sha.slice(0, 7),
         branch: `chore/standards-${sha.slice(0, 7)}`,
         dryRun,
+        coAuthor,
         root,
         umbrellaDir,
     };
@@ -192,13 +208,16 @@ export async function sync({ standardsDir, repos, dryRun = false, run, tmpRoot, 
 async function main(argv) {
     const args = argv.slice(2);
     const dryRun = args.includes('--dry-run');
-    const repos = args.filter((a) => !a.startsWith('--'));
+    const ci = args.indexOf('--co-author');
+    const coAuthor = ci === -1 ? undefined : args[ci + 1];
+    const repos = args.filter((a, i) => !a.startsWith('--') && (ci === -1 || i !== ci + 1));
     try {
         const results = await sync({
             standardsDir: ROOT,
             umbrellaDir: resolve(ROOT, '..'),
             repos,
             dryRun,
+            coAuthor,
             run: execRunner,
         });
         for (const r of results) {
