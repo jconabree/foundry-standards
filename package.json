@@ -1,0 +1,25 @@
+{
+  "name": "foundry-standards",
+  "private": true,
+  "type": "module",
+  "description": "Single source of shared standards files for the Foundry VTT module repos.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "lint": "eslint . --ignore-pattern test/lint-fixtures/",
+    "format:check": "prettier --check . \"!test/lint-fixtures/**\"",
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:lint-rules": "bash tools/test-lint-rules.sh",
+    "check": "npm run lint && npm run format:check && npm run test && npm run test:lint-rules"
+  },
+  "devDependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

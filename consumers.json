@@ -1,0 +1,6 @@
+[
+  { "repo": "jconabree/foundry-getting-lost", "dir": "foundry-getting-lost", "remote": true },
+  { "repo": "jconabree/foundry-rotate-scene", "dir": "foundry-rotate-scene", "remote": true },
+  { "repo": "jconabree/foundry-wled", "dir": "foundry-wled", "remote": true },
+  { "repo": "jconabree/foundry-dnd-bridge", "dir": "foundry-dnd-bridge", "remote": false }
+]
