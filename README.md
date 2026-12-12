@@ -38,7 +38,21 @@ Sync is run by the maintainer only, never against live module mounts: remote con
 3. Run `node tools/sync.mjs`. Consumer PRs update `.standards` and the synced files.
 4. Consumer `devDependencies` are not changed by sync. Each consumer PR's `standards` check fails and prints the `npm install -D <pkg>@<version>` command; run it on the PR branch and push.
 
-Consumers' Dependabot ignores every `versions.json` package, so versions only move through this flow.
+Consumers' Dependabot ignores every `versions.json` package, so versions only move through this flow. These ignores also suppress Dependabot security-update PRs for those packages in consumers; security bumps go through foundry-standards (bump `versions.json` here, then sync). The self-check requires the consumer `dependabot.yml` npm `ignore` names (apart from `fvtt-types`) to equal the `versions.json` keys.
+
+## Bumping action pins
+
+`actions/checkout` and `actions/setup-node` are pinned by sha in `.github/workflows/verify.yml`, `.github/workflows/check-consumer.yml` and the consumer `tooling/.github/workflows/ci.yml`.
+
+1. Dependabot bumps `verify.yml` here. `verify` fails until every pin of the same action in `tooling/.github/workflows/ci.yml` and `check-consumer.yml` equals the `verify.yml` pin (self-check).
+2. Update those files in the same PR and push. Merge.
+3. Run `node tools/sync.mjs`; consumers get the new pins in their `ci.yml`.
+
+The consumer `dependabot.yml` ignores `actions/checkout`, `actions/setup-node` and `jconabree/foundry-standards` (the reusable-workflow pin is managed by sync), so consumers never get competing bump PRs for them; other actions still get Dependabot updates.
+
+## Required status check
+
+The consumer CI calls the reusable workflow from the caller job `standards`, and the called job is named `standards`. The check context is therefore `standards / standards`: use that as the required check in the consumer ruleset.
 
 ## Development
 
