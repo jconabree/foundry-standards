@@ -234,6 +234,18 @@ function pathExists(dir, token) {
     );
 }
 
+function ignoredTopLevel(dir) {
+    const file = join(dir, '.gitignore');
+    if (!existsSync(file)) return new Set();
+    const names = readFileSync(file, 'utf8')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#') && !l.startsWith('!') && !l.includes('*'))
+        .map((l) => l.replace(/^\//, '').replace(/\/$/, ''))
+        .filter((l) => l && !l.includes('/'));
+    return new Set(names);
+}
+
 function isCandidatePath(t) {
     if (t === '' || /[ <{#]/.test(t)) return false;
     if (/^(http|foundry\.|game\.|~|@|\/json\/)/.test(t) || /\.(com|org)\//.test(t)) return false;
@@ -250,8 +262,9 @@ function checkGuidance(dir, failures) {
     const text = readFileSync(path, 'utf8');
     const lines = lineCount(text);
     if (lines >= 200) failures.push(`CLAUDE.md has ${lines} lines (must be < 200)`);
+    const ignored = ignoredTopLevel(dir);
     for (const t of new Set([...text.matchAll(/`([^`]*)`/g)].map((m) => m[1]))) {
-        if (isCandidatePath(t) && !pathExists(dir, t))
+        if (isCandidatePath(t) && !ignored.has(t.split('/')[0]) && !pathExists(dir, t))
             failures.push(`CLAUDE.md references missing path: ${t}`);
     }
     const scripts = readJson(join(dir, 'package.json'))?.scripts;

@@ -115,6 +115,29 @@ describe('checkConsumer', () => {
         assert.match(r.failures.join('\n'), /references missing path: gone\.ts/);
     });
 
+    it('skips paths under a gitignored top-level directory', () => {
+        const r = run({
+            'CLAUDE.md': 'Built to `dist/scripts/module.js` and `dist/`.\n',
+            '.gitignore': '# build\n/dist\n',
+        });
+        assert.deepEqual(r.failures, []);
+        const r2 = run({
+            'CLAUDE.md': 'Built to `dist/scripts/module.js`.\n',
+            '.gitignore': 'dist/\n',
+        });
+        assert.deepEqual(r2.failures, []);
+    });
+
+    it('flags an ignored-dir path when .gitignore lacks the entry', () => {
+        const r = run({ 'CLAUDE.md': 'Built to `dist/scripts/module.js`.\n' });
+        assert.match(r.failures.join('\n'), /references missing path: dist\/scripts\/module\.js/);
+    });
+
+    it('still flags a missing path outside the ignored directories', () => {
+        const r = run({ 'CLAUDE.md': 'See `src/gone.ts`.\n', '.gitignore': 'dist/\n' });
+        assert.match(r.failures.join('\n'), /references missing path: src\/gone\.ts/);
+    });
+
     it('skips non-path backticks', () => {
         const md =
             'x `/json/list` `a b.ts` `npm run lint` `https://x.io/a.js` `src/*.js` `<a>.js` `{a}.js`\n';
