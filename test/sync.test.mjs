@@ -1,11 +1,37 @@
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync } from 'node:fs';
+import {
+    cpSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { sync } from '../tools/sync.mjs';
 import { makeConsumer, removeDir } from './helpers/make-consumer.mjs';
 
-const STANDARDS = resolve(import.meta.dirname, '..');
+const REAL_STANDARDS = resolve(import.meta.dirname, '..');
+const LOCAL = 'foundry-local-example';
+const FIXTURE_CONSUMERS = [
+    { repo: 'jconabree/foundry-getting-lost', dir: 'foundry-getting-lost', remote: true },
+    { repo: 'jconabree/foundry-rotate-scene', dir: 'foundry-rotate-scene', remote: true },
+    { repo: 'jconabree/foundry-wled', dir: 'foundry-wled', remote: true },
+    { repo: `jconabree/${LOCAL}`, dir: LOCAL, remote: false },
+];
+// Standards dir fixture: symlinks to the real files, but with a test consumers.json.
+function makeStandards() {
+    const dir = mkdtempSync(join(tmpdir(), 'standards-'));
+    for (const name of readdirSync(REAL_STANDARDS)) {
+        if (['consumers.json', 'node_modules', '.git'].includes(name)) continue;
+        symlinkSync(join(REAL_STANDARDS, name), join(dir, name));
+    }
+    writeFileSync(join(dir, 'consumers.json'), JSON.stringify(FIXTURE_CONSUMERS, null, 2));
+    return dir;
+}
+const STANDARDS = makeStandards();
 const NEW_SHA = 'c'.repeat(40);
 const OLD_SHA = 'd'.repeat(40);
 const BRANCH = 'chore/standards-ccccccc';
@@ -14,7 +40,10 @@ const track = (d) => {
     dirs.push(d);
     return d;
 };
-after(() => dirs.forEach(removeDir));
+after(() => {
+    dirs.forEach(removeDir);
+    removeDir(STANDARDS);
+});
 
 // Fake runner: records every call and simulates git/gh. Clone copies a fixture consumer into place.
 function fakeRunner({
@@ -138,8 +167,8 @@ describe('sync', () => {
 
     it('remote:false -> no gh calls, branch status, no push', async () => {
         const f = fakeRunner();
-        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
-        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        const o = opts(f, { repos: [LOCAL] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, LOCAL), { recursive: true });
         const [r] = await sync(o);
         assert.equal(r.status, 'branch');
         assert.equal(
@@ -153,7 +182,7 @@ describe('sync', () => {
     it('no repo names -> remote:false consumers are skipped, remotes still synced', async () => {
         const f = fakeRunner();
         const res = await sync(opts(f, { repos: [] }));
-        const local = res.find((r) => r.repo === 'jconabree/foundry-dnd-bridge');
+        const local = res.find((r) => r.repo === `jconabree/${LOCAL}`);
         assert.equal(local.status, 'skipped');
         assert.equal(local.detail, 'local-only; name it explicitly');
         assert.equal(res.filter((r) => r.status === 'pr').length, 3);
@@ -165,8 +194,8 @@ describe('sync', () => {
 
     it('named local consumer branches from main, not current HEAD', async () => {
         const f = fakeRunner();
-        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
-        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        const o = opts(f, { repos: [LOCAL] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, LOCAL), { recursive: true });
         await sync(o);
         const co = f.calls.find((c) => c.args.includes('checkout'));
         assert.deepEqual(co.args.slice(-3), ['-b', BRANCH, 'main']);
@@ -174,7 +203,7 @@ describe('sync', () => {
 
     it('local checkout with uncommitted changes -> failed, nothing written or committed', async () => {
         const f = fakeRunner({ localStatus: ' M src/x.js\n' });
-        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
+        const o = opts(f, { repos: [LOCAL] });
         const [r] = await sync(o);
         assert.equal(r.status, 'failed');
         assert.match(r.detail, /uncommitted/);
@@ -184,8 +213,8 @@ describe('sync', () => {
 
     it('local commit is limited to synced paths', async () => {
         const f = fakeRunner();
-        const o = opts(f, { repos: ['foundry-dnd-bridge'] });
-        cpSync(o.tmpRoot, join(o.umbrellaDir, 'foundry-dnd-bridge'), { recursive: true });
+        const o = opts(f, { repos: [LOCAL] });
+        cpSync(o.tmpRoot, join(o.umbrellaDir, LOCAL), { recursive: true });
         await sync(o);
         const commit = f.calls.find((c) => c.args.includes('commit'));
         assert.ok(commit.args.includes('--'));
