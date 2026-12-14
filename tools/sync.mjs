@@ -35,11 +35,12 @@ async function preflight(run, standardsDir) {
         throw new Error('standards checkout has uncommitted changes; commit or stash first');
     }
     await must(run, 'git', ['fetch', 'origin'], { cwd });
-    const contains = await must(run, 'git', ['branch', '-r', '--contains', 'HEAD'], { cwd });
-    if (!contains.split('\n').some((l) => l.trim() === 'origin/main')) {
-        throw new Error('standards HEAD is not pushed to origin/main; push before syncing');
+    const head = (await must(run, 'git', ['rev-parse', 'HEAD'], { cwd })).trim();
+    const main = (await must(run, 'git', ['rev-parse', 'origin/main'], { cwd })).trim();
+    if (head !== main) {
+        throw new Error('standards HEAD does not equal origin/main; push or pull before syncing');
     }
-    return (await must(run, 'git', ['rev-parse', 'HEAD'], { cwd })).trim();
+    return head;
 }
 
 function selectConsumers(consumers, names) {
@@ -173,13 +174,23 @@ async function supersedeOlder(run, cwd, branch, number) {
             await must(
                 run,
                 'gh',
-                ['pr', 'list', '--state', 'open', '--json', 'number,headRefName'],
+                [
+                    'pr',
+                    'list',
+                    '--state',
+                    'open',
+                    '--limit',
+                    '100',
+                    '--json',
+                    'number,headRefName,isCrossRepository',
+                ],
                 { cwd },
             ),
         );
         const stale = open.filter(
             (p) =>
-                p.headRefName.startsWith('chore/standards-') &&
+                /^chore\/standards-[0-9a-f]{7}$/.test(p.headRefName) &&
+                !p.isCrossRepository &&
                 p.headRefName !== branch &&
                 String(p.number) !== number,
         );
@@ -278,6 +289,9 @@ export function parseArgs(args) {
         return { i, v };
     };
     const { i: ci, v: coAuthor } = flagValue('--co-author');
+    if (args.filter((a) => a === '--co-author').length > 1) {
+        throw new UsageError('--co-author given more than once');
+    }
     const known = new Set(['--dry-run', '--co-author']);
     const unknown = args.filter((a) => a.startsWith('--') && !known.has(a));
     if (unknown.length) throw new UsageError(`unknown option: ${unknown.join(', ')}`);

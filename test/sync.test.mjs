@@ -48,7 +48,7 @@ after(() => {
 // Fake runner: records every call and simulates git/gh. Clone copies a fixture consumer into place.
 function fakeRunner({
     status = '',
-    branches = '  origin/main\n',
+    originMain = NEW_SHA,
     diff = ' ci.yml | 2 +-\n',
     names = '.github/workflows/ci.yml\n.standards\n',
     remoteBranch = false,
@@ -67,7 +67,7 @@ function fakeRunner({
         const line = `${cmd} ${args.join(' ')}`;
         const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
         if (line === 'git status --porcelain' && opts.cwd === STANDARDS) return ok(status);
-        if (line === 'git branch -r --contains HEAD') return ok(branches);
+        if (line === 'git rev-parse origin/main') return ok(`${originMain}\n`);
         if (line === 'git rev-parse HEAD') return ok(`${NEW_SHA}\n`);
         if (cmd === 'gh' && args[0] === 'repo') {
             if (failClone.includes(args[2])) return { code: 1, stdout: '', stderr: 'no access' };
@@ -257,9 +257,9 @@ describe('sync', () => {
         assert.equal(f.ghSub('repo', 'clone'), false);
     });
 
-    it('HEAD not on origin/main -> throws /not pushed/', async () => {
-        const f = fakeRunner({ branches: '  origin/other\n' });
-        await assert.rejects(sync(opts(f)), /not pushed/);
+    it('HEAD behind or ahead of origin/main -> throws /does not equal/', async () => {
+        const f = fakeRunner({ originMain: 'e'.repeat(40) });
+        await assert.rejects(sync(opts(f)), /does not equal origin\/main/);
         assert.equal(f.ghSub('repo', 'clone'), false);
     });
 
@@ -279,7 +279,7 @@ describe('sync preflight fetch', () => {
         await sync(opts(f));
         const idx = (pred) => f.calls.findIndex(pred);
         const fetch = idx((c) => c.cmd === 'git' && c.args.join(' ') === 'fetch origin');
-        const contains = idx((c) => c.args.join(' ') === 'branch -r --contains HEAD');
+        const contains = idx((c) => c.args.join(' ') === 'rev-parse origin/main');
         assert.ok(fetch >= 0 && fetch < contains);
         assert.equal(f.calls[fetch].cwd, STANDARDS);
     });
@@ -327,9 +327,11 @@ describe('sync PR summary and superseding', () => {
 
     it('closes older chore/standards-* PRs, never the current one or unrelated ones', async () => {
         const open = [
-            { number: 12, headRefName: BRANCH },
-            { number: 5, headRefName: 'chore/standards-aaaaaaa' },
-            { number: 6, headRefName: 'feature/x' },
+            { number: 12, headRefName: BRANCH, isCrossRepository: false },
+            { number: 5, headRefName: 'chore/standards-aaaaaaa', isCrossRepository: false },
+            { number: 6, headRefName: 'feature/x', isCrossRepository: false },
+            { number: 8, headRefName: 'chore/standards-docs', isCrossRepository: false },
+            { number: 9, headRefName: 'chore/standards-bbbbbbb', isCrossRepository: true },
         ];
         const f = fakeRunner({ openPrs: JSON.stringify(open) });
         const [r] = await sync(opts(f));
@@ -344,6 +346,14 @@ describe('sync PR summary and superseding', () => {
             'Superseded by #12.',
             '--delete-branch',
         ]);
+    });
+
+    it('lists with --limit 100 and requests isCrossRepository', async () => {
+        const f = fakeRunner();
+        await sync(opts(f));
+        const l = f.calls.find((c) => c.cmd === 'gh' && c.args.includes('--state'));
+        assert.equal(l.args[l.args.indexOf('--limit') + 1], '100');
+        assert.match(l.args[l.args.indexOf('--json') + 1], /isCrossRepository/);
     });
 
     it('close failure -> repo still pr, with a note', async () => {
@@ -369,6 +379,37 @@ describe('sync CLI arguments', () => {
     it('--co-author without a value throws a usage error', () => {
         assert.throws(() => parseArgs(['--co-author']), /--co-author requires a value/);
         assert.throws(() => parseArgs(['--co-author', '--dry-run']), /requires a value/);
+    });
+
+    it('repeated --co-author throws a usage error', () => {
+        assert.throws(() => parseArgs(['--co-author', 'a', '--co-author', 'b']), /more than once/);
+    });
+
+    it('unknown option throws a usage error', () => {
+        assert.throws(() => parseArgs(['--nope']), /unknown option/);
+    });
+
+    it('main prints the dry-run diff', async () => {
+        const chunks = [];
+        const orig = process.stdout.write;
+        process.stdout.write = (c) => (chunks.push(String(c)), true);
+        try {
+            await main(['node', 'sync.mjs'], {
+                syncFn: async () => [
+                    {
+                        repo: 'r/x',
+                        status: 'dry-run',
+                        detail: 'a | 1\nb',
+                        diff: 'diff --git a b\n+hi',
+                    },
+                ],
+            });
+        } finally {
+            process.stdout.write = orig;
+        }
+        const out = chunks.join('');
+        assert.match(out, /^r\/x \| dry-run \| a \| 1; b\n/);
+        assert.match(out, /diff --git a b\n\+hi\n$/);
     });
 
     it('main returns 2 on usage error without running sync', async () => {
