@@ -50,6 +50,11 @@ Consumers' Dependabot ignores every `versions.json` package, so versions only mo
 
 The consumer `dependabot.yml` ignores `actions/checkout`, `actions/setup-node` and `jconabree/foundry-standards` (the reusable-workflow pin is managed by sync), so consumers never get competing bump PRs for them; other actions still get Dependabot updates.
 
+Because of that ignore:
+
+- The consumer's own other workflows (for example the release `main.yml`) that use `actions/checkout` or `actions/setup-node` get no Dependabot bumps. Bump them by hand, to the same pins as the tooling `ci.yml`.
+- Dependabot security-update PRs for those actions are suppressed in consumers too. Security bumps go through this repo (bump the pins here, then sync).
+
 ## Required status check
 
 The consumer CI calls the reusable workflow from the caller job `standards`, and the called job is named `standards`. The check context is therefore `standards / standards`: use that as the required check in the consumer ruleset.
