@@ -34,6 +34,7 @@ async function preflight(run, standardsDir) {
     if ((await must(run, 'git', ['status', '--porcelain'], { cwd })).trim() !== '') {
         throw new Error('standards checkout has uncommitted changes; commit or stash first');
     }
+    await must(run, 'git', ['fetch', 'origin'], { cwd });
     const contains = await must(run, 'git', ['branch', '-r', '--contains', 'HEAD'], { cwd });
     if (!contains.split('\n').some((l) => l.trim() === 'origin/main')) {
         throw new Error('standards HEAD is not pushed to origin/main; push before syncing');
@@ -115,7 +116,10 @@ async function syncRemote(ctx, consumer) {
     const paths = writeSynced(cwd, standardsDir, sha);
     const { stat, files } = await stage(git, paths, 'origin/main');
     if (stat === '') return { status: 'current', detail: 'already in sync' };
-    if (dryRun) return { status: 'dry-run', detail: stat };
+    if (dryRun) {
+        const diff = await git(['diff', '--cached', 'origin/main', '--', ...paths]);
+        return { status: 'dry-run', detail: stat, diff };
+    }
     await commitIfNeeded(run, { prefix: [], opts: { cwd } }, ctx);
     const mismatches = checkConsumer(cwd, { standardsDir }).failures.filter((f) =>
         f.includes('npm install -D'),
@@ -126,29 +130,79 @@ async function syncRemote(ctx, consumer) {
         await must(run, 'gh', ['pr', 'list', '--head', branch, '--json', 'number'], { cwd }),
     );
     await git(['push', '-u', 'origin', branch]);
+    let number;
+    let url;
+    let created = false;
     if (list.length > 0) {
-        const n = String(list[0].number);
-        await must(run, 'gh', ['pr', 'edit', n, '--body', body], { cwd });
-        return { status: 'pr', detail: `updated PR #${n}` };
+        number = String(list[0].number);
+        await must(run, 'gh', ['pr', 'edit', number, '--body', body], { cwd });
+        url = `https://github.com/${consumer.repo}/pull/${number}`;
+    } else {
+        url = (
+            await must(
+                run,
+                'gh',
+                [
+                    'pr',
+                    'create',
+                    '--base',
+                    'main',
+                    '--head',
+                    branch,
+                    '--title',
+                    `Sync standards to ${shortSha}`,
+                    '--body',
+                    body,
+                ],
+                { cwd },
+            )
+        ).trim();
+        number = /\/pull\/(\d+)/.exec(url)?.[1];
+        created = true;
     }
-    const url = await must(
-        run,
-        'gh',
-        [
-            'pr',
-            'create',
-            '--base',
-            'main',
-            '--head',
-            branch,
-            '--title',
-            `Sync standards to ${shortSha}`,
-            '--body',
-            body,
-        ],
-        { cwd },
-    );
-    return { status: 'pr', detail: url.trim() || 'created PR' };
+    if (!number) return { status: 'pr', detail: 'pr created', url };
+    const warnings = await supersedeOlder(run, cwd, branch, number);
+    const detail = `pr #${number}${created ? '' : ' (updated)'}${warnings}`;
+    return { status: 'pr', detail, url };
+}
+
+// Closes other open chore/standards-* PRs in the consumer. Never throws: the current PR already exists.
+async function supersedeOlder(run, cwd, branch, number) {
+    try {
+        const open = JSON.parse(
+            await must(
+                run,
+                'gh',
+                ['pr', 'list', '--state', 'open', '--json', 'number,headRefName'],
+                { cwd },
+            ),
+        );
+        const stale = open.filter(
+            (p) =>
+                p.headRefName.startsWith('chore/standards-') &&
+                p.headRefName !== branch &&
+                String(p.number) !== number,
+        );
+        const failed = [];
+        for (const p of stale) {
+            const r = await run(
+                'gh',
+                [
+                    'pr',
+                    'close',
+                    String(p.number),
+                    '--comment',
+                    `Superseded by #${number}.`,
+                    '--delete-branch',
+                ],
+                { cwd },
+            );
+            if (r.code !== 0) failed.push(`#${p.number}`);
+        }
+        return failed.length ? ` (could not close ${failed.join(', ')})` : '';
+    } catch (err) {
+        return ` (could not list older PRs: ${err.message})`;
+    }
 }
 
 async function syncLocal(ctx, consumer) {
@@ -215,23 +269,51 @@ export async function sync({
     return [...results, ...skipped];
 }
 
-async function main(argv) {
-    const args = argv.slice(2);
-    const dryRun = args.includes('--dry-run');
-    const ci = args.indexOf('--co-author');
-    const coAuthor = ci === -1 ? undefined : args[ci + 1];
-    const repos = args.filter((a, i) => !a.startsWith('--') && (ci === -1 || i !== ci + 1));
+export function parseArgs(args) {
+    const flagValue = (name) => {
+        const i = args.indexOf(name);
+        if (i === -1) return { i };
+        const v = args[i + 1];
+        if (v === undefined || v.startsWith('--')) throw new UsageError(`${name} requires a value`);
+        return { i, v };
+    };
+    const { i: ci, v: coAuthor } = flagValue('--co-author');
+    const known = new Set(['--dry-run', '--co-author']);
+    const unknown = args.filter((a) => a.startsWith('--') && !known.has(a));
+    if (unknown.length) throw new UsageError(`unknown option: ${unknown.join(', ')}`);
+    return {
+        dryRun: args.includes('--dry-run'),
+        coAuthor,
+        repos: args.filter((a, i) => !a.startsWith('--') && (ci === -1 || i !== ci + 1)),
+    };
+}
+
+class UsageError extends Error {}
+
+const USAGE = 'usage: node tools/sync.mjs [repo...] [--dry-run] [--co-author "Name <email>"]\n';
+
+export async function main(argv, { syncFn = sync } = {}) {
+    let parsed;
     try {
-        const results = await sync({
+        parsed = parseArgs(argv.slice(2));
+    } catch (err) {
+        if (!(err instanceof UsageError)) throw err;
+        process.stderr.write(`${err.message}\n${USAGE}`);
+        return 2;
+    }
+    try {
+        const results = await syncFn({
             standardsDir: ROOT,
             umbrellaDir: resolve(ROOT, '..'),
-            repos,
-            dryRun,
-            coAuthor,
+            ...parsed,
             run: execRunner,
         });
         for (const r of results) {
-            process.stdout.write(`${r.repo} | ${r.status} | ${r.detail.replaceAll('\n', '; ')}\n`);
+            const url = r.url ? ` | ${r.url}` : '';
+            process.stdout.write(
+                `${r.repo} | ${r.status} | ${r.detail.replaceAll('\n', '; ')}${url}\n`,
+            );
+            if (r.diff) process.stdout.write(`${r.diff.replace(/\n?$/, '\n')}`);
         }
         return results.some((r) => r.status === 'failed') ? 1 : 0;
     } catch (err) {
