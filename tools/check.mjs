@@ -249,7 +249,7 @@ function ignoredTopLevel(dir) {
 function isCandidatePath(t) {
     if (t === '' || /[ <{#]/.test(t)) return false;
     if (/^(http|foundry\.|game\.|~|@|\/json\/)/.test(t) || /\.(com|org)\//.test(t)) return false;
-    if (t.includes('*') || t.startsWith('npm run')) return false;
+    if (/[*?[]/.test(t) || t.startsWith('npm run')) return false;
     return t.includes('/') || BARE_EXTENSIONS.test(t);
 }
 
@@ -341,10 +341,20 @@ function gitHead(dir) {
 
 const out = (line) => process.stdout.write(`${line}\n`);
 
+const USAGE = 'usage: node tools/check.mjs <consumer-dir> [--standards <dir>] | --self\n';
+
 function main(argv) {
     const args = argv.slice(2);
     const si = args.indexOf('--standards');
-    const standardsDir = si === -1 ? ROOT : resolve(args[si + 1] ?? '');
+    if (si !== -1 && (args[si + 1] === undefined || args[si + 1].startsWith('--'))) {
+        process.stderr.write(`--standards requires a directory\n${USAGE}`);
+        return 2;
+    }
+    if (si !== -1 && args.includes('--self')) {
+        process.stderr.write(`--self cannot be combined with --standards\n${USAGE}`);
+        return 2;
+    }
+    const standardsDir = si === -1 ? ROOT : resolve(args[si + 1]);
     const rest = args.filter((_, i) => si === -1 || (i !== si && i !== si + 1));
     if (rest.includes('--self')) {
         const failures = checkStandards(ROOT);
@@ -353,9 +363,7 @@ function main(argv) {
         return failures.length === 0 ? 0 : 1;
     }
     if (rest.length !== 1) {
-        process.stderr.write(
-            'usage: node tools/check.mjs <consumer-dir> [--standards <dir>] | --self\n',
-        );
+        process.stderr.write(USAGE);
         return 2;
     }
     const result = checkConsumer(rest[0], { standardsDir, standardsHead: gitHead(standardsDir) });

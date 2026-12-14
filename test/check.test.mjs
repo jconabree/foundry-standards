@@ -144,6 +144,11 @@ describe('checkConsumer', () => {
         assert.deepEqual(run({ 'CLAUDE.md': md }).failures, []);
     });
 
+    it('skips backticks with ? or [ glob characters', () => {
+        const md = 'x `src/a?.js` `src/[ab].js` `lang/en?.json`\n';
+        assert.deepEqual(run({ 'CLAUDE.md': md }).failures, []);
+    });
+
     it('flags an unknown npm script', () => {
         assert.match(
             run({ 'CLAUDE.md': 'Run `npm run nope`.\n' }).failures.join('\n'),
@@ -290,5 +295,28 @@ describe('check CLI summary line', () => {
         const r = cli(dir);
         assert.match(r.stdout.trim().split('\n').at(-1), /^\d+ failure\(s\)$/);
         assert.equal(r.status, 1);
+    });
+});
+
+describe('check CLI usage errors', () => {
+    const cli = (...args) =>
+        spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), ...args], { encoding: 'utf8' });
+
+    it('--standards without a value -> usage error, exit 2', () => {
+        const r = cli('somedir', '--standards');
+        assert.equal(r.status, 2);
+        assert.match(r.stderr, /usage/);
+    });
+
+    it('--standards followed by another flag -> usage error, exit 2', () => {
+        const r = cli('--standards', '--self');
+        assert.equal(r.status, 2);
+        assert.match(r.stderr, /usage/);
+    });
+
+    it('--self combined with --standards -> usage error, exit 2', () => {
+        const r = cli('--self', '--standards', STANDARDS);
+        assert.equal(r.status, 2);
+        assert.match(r.stderr, /usage/);
     });
 });
