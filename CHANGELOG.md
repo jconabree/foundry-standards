@@ -10,3 +10,4 @@
 - This repo's Dependabot ignores `typescript` semver-major updates, like the consumer template; README documents that consumers' action ignores also need hand-bumped pins in other workflows and suppress security PRs.
 - Checker skips `CLAUDE.md` backticks containing `?` or `[` (globs), and `check.mjs` rejects `--standards` without a value and `--self` with `--standards` (exit 2).
 - `sync.mjs` runs `git fetch origin` in preflight, prints the full diff on `--dry-run`, reports `pr #N` for created and updated PRs, closes superseded `chore/standards-*` PRs, and rejects `--co-author` without a value (exit 2).
+- `sync.mjs` requires HEAD to equal `origin/main`, only supersedes same-repo `chore/standards-<7 hex>` PRs (limit 100), and exits 2 on unknown flags or a repeated `--co-author`.

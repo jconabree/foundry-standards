@@ -27,7 +27,7 @@ Listed in `consumers.json`: `foundry-dnd-bridge`, `foundry-getting-lost`, `found
 
 1. Branch here, edit the file under `claude/` or `tooling/`, update `CHANGELOG.md`, run `npm run check`, open a PR.
 2. Merge, and make sure local `main` is clean and equals `origin/main` (sync refuses otherwise, because the pinned sha must exist on GitHub).
-3. Run `node tools/sync.mjs` (add `--dry-run` to preview, repo names to limit, `--co-author "<Name> <email>"` to add a commit trailer). For each remote consumer it opens or updates one PR on branch `chore/standards-<short sha>`.
+3. Run `node tools/sync.mjs` (add `--dry-run` to preview, repo names to limit, `--co-author "<Name> <email>"` to add a commit trailer). For each remote consumer it opens or updates one PR on branch `chore/standards-<short sha>`. After that, any other open same-repo PR whose head branch is exactly `chore/standards-<7 hex>` is closed with the comment "Superseded by #N." and its branch is deleted. Sync refuses unless `HEAD` equals `origin/main` (after a fetch), so being behind is refused too. Unknown flags, a repeated or valueless `--co-author` exit with status 2.
 
 Sync is run by the maintainer only, never against live module mounts: remote consumers use temp clones.
 
