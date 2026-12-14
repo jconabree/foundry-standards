@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { sync } from '../tools/sync.mjs';
+import { main, parseArgs, sync } from '../tools/sync.mjs';
 import { makeConsumer, removeDir } from './helpers/make-consumer.mjs';
 
 const REAL_STANDARDS = resolve(import.meta.dirname, '..');
@@ -53,6 +53,9 @@ function fakeRunner({
     names = '.github/workflows/ci.yml\n.standards\n',
     remoteBranch = false,
     prs = '[]',
+    openPrs = '[]',
+    created = 'https://github.com/jconabree/foundry-wled/pull/12\n',
+    fullDiff = 'diff --git a/x b/x\n+new line\n',
     failClone = [],
     cloneSha = OLD_SHA,
     localStatus = '',
@@ -76,7 +79,11 @@ function fakeRunner({
         if (args[0] === 'ls-remote') return ok(remoteBranch ? `abc\trefs/heads/${BRANCH}\n` : '');
         if (line.includes('diff --cached --stat')) return ok(diff);
         if (line.includes('diff --cached --name-only')) return ok(names);
-        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return ok(prs);
+        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') {
+            return ok(args.includes('--head') ? prs : openPrs);
+        }
+        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'create') return ok(created);
+        if (line.startsWith('git diff --cached origin/main --')) return ok(fullDiff);
         if (line.endsWith('status --porcelain')) return ok(localStatus);
         if (line.endsWith('diff --cached --quiet')) return { code: 1, stdout: '', stderr: '' };
         if (line === 'git show origin/main:.standards') return ok(`${OLD_SHA}\n`);
@@ -263,5 +270,128 @@ describe('sync', () => {
         assert.ok(ci.includes(`@${NEW_SHA}`));
         assert.ok(!ci.includes('@STANDARDS_SHA'));
         assert.equal(f.written.pin(), `${NEW_SHA}\n`);
+    });
+});
+
+describe('sync preflight fetch', () => {
+    it('runs git fetch origin before checking origin/main contains HEAD', async () => {
+        const f = fakeRunner();
+        await sync(opts(f));
+        const idx = (pred) => f.calls.findIndex(pred);
+        const fetch = idx((c) => c.cmd === 'git' && c.args.join(' ') === 'fetch origin');
+        const contains = idx((c) => c.args.join(' ') === 'branch -r --contains HEAD');
+        assert.ok(fetch >= 0 && fetch < contains);
+        assert.equal(f.calls[fetch].cwd, STANDARDS);
+    });
+
+    it('fetch failure -> throws before any clone', async () => {
+        const f = fakeRunner();
+        const run = (cmd, args, o) =>
+            args.join(' ') === 'fetch origin'
+                ? { code: 1, stdout: '', stderr: 'offline' }
+                : f.run(cmd, args, o);
+        await assert.rejects(sync(opts(f, { run })), /offline/);
+        assert.equal(f.ghSub('repo', 'clone'), false);
+    });
+});
+
+describe('sync dry-run diff', () => {
+    it('returns the full staged diff of synced paths plus the stat row', async () => {
+        const f = fakeRunner({ fullDiff: 'diff --git a/ci b/ci\n+pinned\n' });
+        const [r] = await sync(opts(f, { dryRun: true }));
+        assert.equal(r.status, 'dry-run');
+        assert.match(r.detail, /ci\.yml/);
+        assert.match(r.diff, /\+pinned/);
+        const call = f.calls.find((c) =>
+            c.args.join(' ').startsWith('diff --cached origin/main --'),
+        );
+        assert.ok(call.args.includes('.standards'));
+        assert.ok(call.args.includes('.github/workflows/ci.yml'));
+    });
+});
+
+describe('sync PR summary and superseding', () => {
+    it('created PR -> detail "pr #N" parsed from URL, url kept', async () => {
+        const f = fakeRunner();
+        const [r] = await sync(opts(f));
+        assert.equal(r.detail, 'pr #12');
+        assert.equal(r.url, 'https://github.com/jconabree/foundry-wled/pull/12');
+    });
+
+    it('updated PR -> detail mentions pr #N', async () => {
+        const f = fakeRunner({ remoteBranch: true, prs: '[{"number":7}]' });
+        const [r] = await sync(opts(f));
+        assert.match(r.detail, /^pr #7\b/);
+        assert.match(r.url, /\/pull\/7$/);
+    });
+
+    it('closes older chore/standards-* PRs, never the current one or unrelated ones', async () => {
+        const open = [
+            { number: 12, headRefName: BRANCH },
+            { number: 5, headRefName: 'chore/standards-aaaaaaa' },
+            { number: 6, headRefName: 'feature/x' },
+        ];
+        const f = fakeRunner({ openPrs: JSON.stringify(open) });
+        const [r] = await sync(opts(f));
+        assert.equal(r.detail, 'pr #12');
+        const closes = f.calls.filter((c) => c.cmd === 'gh' && c.args[1] === 'close');
+        assert.equal(closes.length, 1);
+        assert.deepEqual(closes[0].args, [
+            'pr',
+            'close',
+            '5',
+            '--comment',
+            'Superseded by #12.',
+            '--delete-branch',
+        ]);
+    });
+
+    it('close failure -> repo still pr, with a note', async () => {
+        const open = [{ number: 5, headRefName: 'chore/standards-aaaaaaa' }];
+        const f = fakeRunner({ openPrs: JSON.stringify(open) });
+        const run = (cmd, args, o) =>
+            args[1] === 'close' ? { code: 1, stdout: '', stderr: 'nope' } : f.run(cmd, args, o);
+        const [r] = await sync(opts(f, { run }));
+        assert.equal(r.status, 'pr');
+        assert.match(r.detail, /could not close #5/);
+    });
+});
+
+describe('sync CLI arguments', () => {
+    it('parses flags and repo names', () => {
+        assert.deepEqual(parseArgs(['a', '--dry-run', '--co-author', 'B <b@x>', 'c']), {
+            dryRun: true,
+            coAuthor: 'B <b@x>',
+            repos: ['a', 'c'],
+        });
+    });
+
+    it('--co-author without a value throws a usage error', () => {
+        assert.throws(() => parseArgs(['--co-author']), /--co-author requires a value/);
+        assert.throws(() => parseArgs(['--co-author', '--dry-run']), /requires a value/);
+    });
+
+    it('main returns 2 on usage error without running sync', async () => {
+        let called = false;
+        const code = await main(['node', 'sync.mjs', '--co-author'], {
+            syncFn: async () => {
+                called = true;
+                return [];
+            },
+        });
+        assert.equal(code, 2);
+        assert.equal(called, false);
+    });
+
+    it('main passes parsed args to sync and returns 0', async () => {
+        let seen;
+        const code = await main(['node', 'sync.mjs', 'wled', '--dry-run'], {
+            syncFn: async (o) => {
+                seen = o;
+                return [];
+            },
+        });
+        assert.equal(code, 0);
+        assert.deepEqual([seen.repos, seen.dryRun, seen.coAuthor], [['wled'], true, undefined]);
     });
 });
