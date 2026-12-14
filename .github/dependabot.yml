@@ -16,3 +16,7 @@ updates:
     groups:
       npm:
         patterns: ['*']
+    ignore:
+      # TypeScript majors are a deliberate decision: bump versions.json and package.json together.
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
