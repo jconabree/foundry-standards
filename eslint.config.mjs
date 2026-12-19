@@ -161,6 +161,10 @@ const UNICORN_OFF = {
     'unicorn/no-array-callback-reference': 'off',
     // Foundry code uses window/globalThis deliberately; window is clearer for browser-only code.
     'unicorn/prefer-global-this': 'off',
+    // The repos use conventional ` * ` JSDoc blocks; the autofix rewrote every doc comment.
+    'unicorn/no-asterisk-prefix-in-documentation-comments': 'off',
+    // Selectors are built from module constants; the autofix inserts the browser-only CSS global into Node-tested code.
+    'unicorn/require-css-escape': 'off',
 };
 
 const ALL_CODE_FILES = ['**/*.js', '**/*.mjs', '**/*.cjs', ...TS_FILES];
@@ -183,6 +187,15 @@ const config = [
     { ...n.configs['flat/recommended-script'], files: NODE_CJS_FILES },
     // Tests import build output (../dist/...) that does not exist at lint time; `node --test` fails on a missing import anyway.
     { files: ['test/**'], rules: { 'n/no-missing-import': 'off' } },
+    {
+        files: ['test/**'],
+        rules: {
+            // Tests reset fixtures in beforeEach by reassigning top-level lets.
+            'unicorn/no-top-level-assignment-in-function': 'off',
+            // Tests mock Foundry globals such as globalThis.game.
+            'unicorn/no-global-object-property-assignment': 'off',
+        },
+    },
     {
         files: JS_FILES,
         languageOptions: {
