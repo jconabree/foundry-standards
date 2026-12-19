@@ -1,21 +1,24 @@
-#!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     CI_PATH,
     PIN_TOKEN,
     RULE_NAMES,
     SCOPED_RULES,
+    SKILL_FILES,
     SYNCED,
     SYNC_COMMENT,
+    SYNC_COMMENT_JS,
     expectedContent,
 } from './lib/synced-files.mjs';
 
+const { dirname, join, resolve } = nodePath;
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST_TOKENS = ['#{VERSION}#', '#{URL}#', '#{MANIFEST}#', '#{DOWNLOAD}#'];
-const BARE_EXTENSIONS = /\.(js|ts|mjs|json|hbs|css|md|yml)$/;
+const BARE_EXTENSIONS = /\.(?:js|ts|mjs|json|hbs|css|md|yml)$/;
 
 const fail = (msg, hint) => (hint ? `${msg} — ${hint}` : msg);
 const lineCount = (text) => text.split('\n').length - 1;
@@ -24,15 +27,16 @@ function readJson(path) {
     try {
         return JSON.parse(readFileSync(path, 'utf8'));
     } catch {
-        return undefined;
+        return;
     }
 }
 
 function listFiles(dir) {
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir, { recursive: true, withFileTypes: true })
-        .filter((e) => e.isFile())
-        .map((e) => join(e.parentPath, e.name));
+    return existsSync(dir)
+        ? readdirSync(dir, { recursive: true, withFileTypes: true })
+              .filter((e) => e.isFile())
+              .map((e) => join(e.parentPath, e.name))
+        : [];
 }
 
 function frontmatterProblems(lines) {
@@ -47,13 +51,58 @@ function frontmatterProblems(lines) {
     return problems;
 }
 
+function skillFrontmatterProblems(lines) {
+    if (lines[0] !== '---') return ["must start with '---'"];
+    const close = lines.indexOf('---', 1);
+    if (close === -1) return ['frontmatter not closed'];
+    const body = lines.slice(1, close);
+    return ['name', 'description'].some((k) => body.every((l) => !l.startsWith(`${k}:`)))
+        ? ['frontmatter needs name and description']
+        : [];
+}
+
+function checkSyncComments(standardsDir, failures) {
+    const first = 'sync comment must be the first line';
+    for (const rel of [
+        'tooling/eslint.config.mjs',
+        'tooling/stylelint.config.mjs',
+        'claude/hooks/lint-on-edit.mjs',
+    ]) {
+        const path = join(standardsDir, rel);
+        if (existsSync(path) && readFileSync(path, 'utf8').split('\n', 1)[0] !== SYNC_COMMENT_JS) {
+            failures.push(`${rel}: ${first}`);
+        }
+    }
+    for (const file of SKILL_FILES) {
+        const rel = `claude/skills/${file}`;
+        const path = join(standardsDir, rel);
+        if (!existsSync(path)) continue;
+        const lines = readFileSync(path, 'utf8').split('\n');
+        let commentLine = lines[0];
+        if (file.endsWith('SKILL.md')) {
+            const problems = skillFrontmatterProblems(lines);
+            failures.push(...problems.map((p) => `${rel}: ${p}`));
+            const close = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+            commentLine = close === -1 ? undefined : lines[close + 1];
+        }
+        if (commentLine !== SYNC_COMMENT) {
+            failures.push(
+                `${rel}: ${first}${file.endsWith('SKILL.md') ? ' (after frontmatter)' : ''}`,
+            );
+        }
+    }
+}
+
 const PIN_RE = /uses:\s*([^\s@]+)@([0-9a-f]{40})\b/g;
 const MANAGED_ACTIONS = ['actions/checkout', 'actions/setup-node', 'jconabree/foundry-standards'];
 const FVTT_TYPES = '@league-of-foundry-developers/fvtt-types';
 const VERIFY_PATH = '.github/workflows/verify.yml';
 
 function pinsOf(text) {
-    return [...text.matchAll(PIN_RE)].map((m) => [m[1], m[2]]);
+    return text
+        .matchAll(PIN_RE)
+        .map((m) => [m[1], m[2]])
+        .toArray();
 }
 
 function checkActionPins(standardsDir, failures) {
@@ -67,7 +116,8 @@ function checkActionPins(standardsDir, failures) {
     for (const rel of others) {
         const path = join(standardsDir, rel);
         if (!existsSync(path)) continue;
-        for (const [action, sha] of pinsOf(readFileSync(path, 'utf8'))) {
+        const pins = pinsOf(readFileSync(path, 'utf8'));
+        for (const [action, sha] of pins) {
             if (expected.get(action) !== sha) {
                 failures.push(
                     fail(
@@ -84,7 +134,10 @@ function ignoresByEcosystem(text) {
     const result = {};
     for (const block of text.split(/^ {2}- (?=package-ecosystem:)/m).slice(1)) {
         const eco = /^package-ecosystem:\s*'?([\w-]+)'?/.exec(block)?.[1];
-        const names = [...block.matchAll(/dependency-name:\s*'?([^'\s]+)'?/g)].map((m) => m[1]);
+        const names = block
+            .matchAll(/dependency-name:\s*'?([^'\s]+)'?/g)
+            .map((m) => m[1])
+            .toArray();
         if (eco) result[eco] = new Set(names);
     }
     return result;
@@ -101,7 +154,7 @@ function checkDependabot(standardsDir, versions, failures) {
         const keys = new Set(Object.keys(versions));
         const missing = [...keys].filter((k) => !npm.has(k));
         const extra = [...npm].filter((k) => !keys.has(k));
-        if (missing.length || extra.length) {
+        if (missing.length > 0 || extra.length > 0) {
             failures.push(
                 fail(
                     `${rel} npm ignore differs from versions.json (missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'})`,
@@ -112,9 +165,15 @@ function checkDependabot(standardsDir, versions, failures) {
     }
     const actions = ignores['github-actions'] ?? new Set();
     const missing = MANAGED_ACTIONS.filter((a) => !actions.has(a));
-    if (missing.length) {
+    if (missing.length > 0) {
         failures.push(`${rel} github-actions ignore is missing: ${missing.join(', ')}`);
     }
+}
+
+// Orders [name, version] entries by name; used only to compare two lists consistently.
+function byName([a], [b]) {
+    if (a === b) return 0;
+    return a < b ? -1 : 1;
 }
 
 export function checkStandards(standardsDir) {
@@ -124,8 +183,8 @@ export function checkStandards(standardsDir) {
     if (!versions) failures.push('versions.json is missing or not valid JSON');
     if (!pkg) failures.push('package.json is missing or not valid JSON');
     if (versions && pkg) {
-        const a = JSON.stringify(Object.entries(pkg.devDependencies ?? {}).sort());
-        const b = JSON.stringify(Object.entries(versions).sort());
+        const a = JSON.stringify(Object.entries(pkg.devDependencies ?? {}).toSorted(byName));
+        const b = JSON.stringify(Object.entries(versions).toSorted(byName));
         if (a !== b) {
             failures.push(
                 fail(
@@ -175,6 +234,7 @@ export function checkStandards(standardsDir) {
         if (!existsSync(join(standardsDir, pair.standards)))
             failures.push(`${pair.standards} missing`);
     }
+    checkSyncComments(standardsDir, failures);
     checkActionPins(standardsDir, failures);
     checkDependabot(standardsDir, versions, failures);
     return failures;
@@ -201,14 +261,14 @@ function readPin(dir, failures) {
     const path = join(dir, '.standards');
     if (!existsSync(path)) {
         failures.push(fail('.standards missing', 'run tools/sync'));
-        return undefined;
+        return;
     }
     const text = readFileSync(path, 'utf8');
     if (!/^[0-9a-f]{40}\n$/.test(text)) {
         failures.push(
             fail('.standards is not a 40-hex commit sha plus trailing newline', 'run tools/sync'),
         );
-        return undefined;
+        return;
     }
     return text.trim();
 }
@@ -246,11 +306,17 @@ function ignoredTopLevel(dir) {
     return new Set(names);
 }
 
+const NON_PATH_PATTERNS = [
+    /[ <{#]/,
+    /^(?:http|foundry\.|game\.|~|@|\/json\/)/,
+    /\.(?:com|org)\//,
+    /[*?[]/,
+];
+
 function isCandidatePath(t) {
-    if (t === '' || /[ <{#]/.test(t)) return false;
-    if (/^(http|foundry\.|game\.|~|@|\/json\/)/.test(t) || /\.(com|org)\//.test(t)) return false;
-    if (/[*?[]/.test(t) || t.startsWith('npm run')) return false;
-    return t.includes('/') || BARE_EXTENSIONS.test(t);
+    const excluded =
+        t === '' || t.startsWith('npm run') || NON_PATH_PATTERNS.some((re) => re.test(t));
+    return !excluded && (t.includes('/') || BARE_EXTENSIONS.test(t));
 }
 
 function checkGuidance(dir, failures) {
@@ -263,21 +329,19 @@ function checkGuidance(dir, failures) {
     const lines = lineCount(text);
     if (lines >= 200) failures.push(`CLAUDE.md has ${lines} lines (must be < 200)`);
     const ignored = ignoredTopLevel(dir);
-    for (const t of new Set([...text.matchAll(/`([^`]*)`/g)].map((m) => m[1]))) {
-        if (isCandidatePath(t) && !ignored.has(t.split('/')[0]) && !pathExists(dir, t))
+    const spans = new Set(text.matchAll(/`([^`]*)`/g).map((m) => m[1]));
+    for (const t of spans) {
+        if (isCandidatePath(t) && !ignored.has(t.split('/', 1)[0]) && !pathExists(dir, t))
             failures.push(`CLAUDE.md references missing path: ${t}`);
     }
     const scripts = readJson(join(dir, 'package.json'))?.scripts;
-    if (scripts) {
-        const names = new Set(
-            [...text.matchAll(/npm run ([A-Za-z0-9:_.-]+)/g)].map((m) =>
-                m[1].replace(/[.:-]+$/, ''),
-            ),
-        );
-        for (const name of names) {
-            if (!Object.hasOwn(scripts, name))
-                failures.push(`CLAUDE.md mentions 'npm run ${name}' not in package.json scripts`);
-        }
+    if (!scripts) return lines;
+    const names = new Set(
+        text.matchAll(/npm run ([\w:.-]+)/g).map((m) => m[1].replace(/[.:-]+$/, '')),
+    );
+    for (const name of names) {
+        if (!Object.hasOwn(scripts, name))
+            failures.push(`CLAUDE.md mentions 'npm run ${name}' not in package.json scripts`);
     }
     return lines;
 }
@@ -301,11 +365,10 @@ function checkJson(dir, failures) {
         } else if (readJson(f) === undefined) failures.push(`${rel} is not valid JSON`);
     }
     const manifest = join(dir, 'module.json');
-    if (existsSync(manifest)) {
-        const text = readFileSync(manifest, 'utf8');
-        for (const tok of MANIFEST_TOKENS)
-            if (!text.includes(tok)) failures.push(`module.json missing token ${tok}`);
-    }
+    if (!existsSync(manifest)) return;
+    const text = readFileSync(manifest, 'utf8');
+    for (const tok of MANIFEST_TOKENS)
+        if (!text.includes(tok)) failures.push(`module.json missing token ${tok}`);
 }
 
 export function checkConsumer(consumerDir, { standardsDir, standardsHead } = {}) {
@@ -321,7 +384,8 @@ export function checkConsumer(consumerDir, { standardsDir, standardsHead } = {})
     const claudeLines = checkGuidance(dir, failures);
     checkJson(dir, failures);
     let alwaysLoadedLines = claudeLines;
-    for (const rule of RULE_NAMES.filter((r) => !SCOPED_RULES.includes(r))) {
+    const alwaysLoaded = RULE_NAMES.filter((r) => !SCOPED_RULES.includes(r));
+    for (const rule of alwaysLoaded) {
         const p = join(dir, `.claude/rules/${rule}.md`);
         if (existsSync(p)) alwaysLoadedLines += lineCount(readFileSync(p, 'utf8'));
     }
@@ -335,7 +399,7 @@ function gitHead(dir) {
             stdio: ['ignore', 'pipe', 'ignore'],
         }).trim();
     } catch {
-        return undefined;
+        return;
     }
 }
 
@@ -376,5 +440,6 @@ function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    // eslint-disable-next-line unicorn/no-top-level-side-effects -- entry-point guard: run main() only when executed directly
     process.exitCode = main(process.argv);
 }

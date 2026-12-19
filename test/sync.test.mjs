@@ -8,10 +8,12 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import nodePath from 'node:path';
 import { after, describe, it } from 'node:test';
 import { main, parseArgs, sync } from '../tools/sync.mjs';
 import { makeConsumer, removeDir } from './helpers/make-consumer.mjs';
+
+const { join, resolve } = nodePath;
 
 const REAL_STANDARDS = resolve(import.meta.dirname, '..');
 const LOCAL = 'foundry-local-example';
@@ -41,23 +43,25 @@ const track = (d) => {
     return d;
 };
 after(() => {
-    dirs.forEach(removeDir);
+    for (const dir of dirs) removeDir(dir);
     removeDir(STANDARDS);
 });
+
+const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 
 // Fake runner: records every call and simulates git/gh. Clone copies a fixture consumer into place.
 function fakeRunner({
     status = '',
+    cloneOverrides = {},
     originMain = NEW_SHA,
     diff = ' ci.yml | 2 +-\n',
-    names = '.github/workflows/ci.yml\n.standards\n',
+
     remoteBranch = false,
     prs = '[]',
     openPrs = '[]',
-    created = 'https://github.com/jconabree/foundry-wled/pull/12\n',
+
     fullDiff = 'diff --git a/x b/x\n+new line\n',
     failClone = [],
-    cloneSha = OLD_SHA,
     localStatus = '',
 } = {}) {
     const calls = [];
@@ -65,24 +69,28 @@ function fakeRunner({
     const run = async (cmd, args, opts = {}) => {
         calls.push({ cmd, args, cwd: opts.cwd, input: opts.input });
         const line = `${cmd} ${args.join(' ')}`;
-        const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
         if (line === 'git status --porcelain' && opts.cwd === STANDARDS) return ok(status);
         if (line === 'git rev-parse origin/main') return ok(`${originMain}\n`);
         if (line === 'git rev-parse HEAD') return ok(`${NEW_SHA}\n`);
         if (cmd === 'gh' && args[0] === 'repo') {
             if (failClone.includes(args[2])) return { code: 1, stdout: '', stderr: 'no access' };
-            cpSync(track(makeConsumer(STANDARDS, cloneSha)), args[3], { recursive: true });
+            cpSync(track(makeConsumer(STANDARDS, OLD_SHA, cloneOverrides)), args[3], {
+                recursive: true,
+            });
             written.ci = () => readFileSync(join(args[3], '.github/workflows/ci.yml'), 'utf8');
+            written.read = (rel) => readFileSync(join(args[3], rel), 'utf8');
             written.pin = () => readFileSync(join(args[3], '.standards'), 'utf8');
             return ok();
         }
         if (args[0] === 'ls-remote') return ok(remoteBranch ? `abc\trefs/heads/${BRANCH}\n` : '');
         if (line.includes('diff --cached --stat')) return ok(diff);
-        if (line.includes('diff --cached --name-only')) return ok(names);
+        if (line.includes('diff --cached --name-only'))
+            return ok('.github/workflows/ci.yml\n.standards\n');
         if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') {
             return ok(args.includes('--head') ? prs : openPrs);
         }
-        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'create') return ok(created);
+        if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'create')
+            return ok('https://github.com/jconabree/foundry-wled/pull/12\n');
         if (line.startsWith('git diff --cached origin/main --')) return ok(fullDiff);
         if (line.endsWith('status --porcelain')) return ok(localStatus);
         if (line.endsWith('diff --cached --quiet')) return { code: 1, stdout: '', stderr: '' };
@@ -92,10 +100,10 @@ function fakeRunner({
         }
         return ok('');
     };
-    const has = (pred) => calls.some(pred);
-    const gitSub = (name) => has((c) => c.cmd === 'git' && c.args.includes(name));
-    const ghSub = (a, b) => has((c) => c.cmd === 'gh' && c.args[0] === a && c.args[1] === b);
-    return { run, calls, written, has, gitSub, ghSub };
+    const hasCall = (pred) => calls.some(pred);
+    const hasGitSub = (name) => hasCall((c) => c.cmd === 'git' && c.args.includes(name));
+    const hasGhSub = (a, b) => hasCall((c) => c.cmd === 'gh' && c.args[0] === a && c.args[1] === b);
+    return { run, calls, written, hasCall, hasGitSub, hasGhSub };
 }
 
 const opts = (fake, extra = {}) => ({
@@ -112,8 +120,8 @@ describe('sync', () => {
         const f = fakeRunner({ diff: '' });
         const [r] = await sync(opts(f));
         assert.equal(r.status, 'current');
-        assert.equal(f.gitSub('push'), false);
-        assert.equal(f.ghSub('pr', 'create'), false);
+        assert.equal(f.hasGitSub('push'), false);
+        assert.equal(f.hasGhSub('pr', 'create'), false);
     });
 
     it('out of date -> pushes the branch and creates one PR', async () => {
@@ -143,15 +151,17 @@ describe('sync', () => {
         const f = fakeRunner({ remoteBranch: true, prs: '[{"number":7}]' });
         const [r] = await sync(opts(f));
         assert.equal(r.status, 'pr');
-        assert.equal(f.ghSub('pr', 'edit'), true);
-        assert.equal(f.ghSub('pr', 'create'), false);
+        assert.equal(f.hasGhSub('pr', 'edit'), true);
+        assert.equal(f.hasGhSub('pr', 'create'), false);
         const edit = f.calls.find((c) => c.cmd === 'gh' && c.args[1] === 'edit');
         assert.match(edit.args[edit.args.indexOf('--body') + 1], /compare\/d{40}\.\.\.c{40}/);
-        for (const c of f.calls.filter((x) => x.args.includes('push'))) {
+        const pushes = f.calls.filter((x) => x.args.includes('push'));
+        for (const c of pushes) {
             assert.ok(!c.args.includes('--force') && !c.args.includes('-f'));
             assert.ok(!c.args.includes('main'));
         }
-        for (const c of f.calls.filter((x) => x.args.includes('commit'))) {
+        const commits = f.calls.filter((x) => x.args.includes('commit'));
+        for (const c of commits) {
             assert.ok(!c.args.includes('main'));
         }
         assert.ok(
@@ -179,10 +189,10 @@ describe('sync', () => {
         const [r] = await sync(o);
         assert.equal(r.status, 'branch');
         assert.equal(
-            f.has((c) => c.cmd === 'gh'),
+            f.hasCall((c) => c.cmd === 'gh'),
             false,
         );
-        assert.equal(f.gitSub('push'), false);
+        assert.equal(f.hasGitSub('push'), false);
         assert.ok(f.calls.some((c) => c.args[0] === '-C' && c.args.includes('commit')));
     });
 
@@ -194,7 +204,7 @@ describe('sync', () => {
         assert.equal(local.detail, 'local-only; name it explicitly');
         assert.equal(res.filter((r) => r.status === 'pr').length, 3);
         assert.equal(
-            f.has((c) => c.args[0] === '-C'),
+            f.hasCall((c) => c.args[0] === '-C'),
             false,
         );
     });
@@ -214,8 +224,8 @@ describe('sync', () => {
         const [r] = await sync(o);
         assert.equal(r.status, 'failed');
         assert.match(r.detail, /uncommitted/);
-        assert.equal(f.gitSub('commit'), false);
-        assert.equal(f.gitSub('checkout'), false);
+        assert.equal(f.hasGitSub('commit'), false);
+        assert.equal(f.hasGitSub('checkout'), false);
     });
 
     it('local commit is limited to synced paths', async () => {
@@ -232,7 +242,7 @@ describe('sync', () => {
         const f = fakeRunner({ prs: 'not json' });
         const [r] = await sync(opts(f));
         assert.equal(r.status, 'failed');
-        assert.equal(f.gitSub('push'), false);
+        assert.equal(f.hasGitSub('push'), false);
     });
 
     it('no coAuthor -> no trailer; coAuthor -> trailer', async () => {
@@ -246,21 +256,21 @@ describe('sync', () => {
         const f = fakeRunner();
         const [r] = await sync(opts(f, { dryRun: true }));
         assert.equal(r.status, 'dry-run');
-        for (const s of ['commit', 'push']) assert.equal(f.gitSub(s), false);
-        assert.equal(f.ghSub('pr', 'create'), false);
+        for (const s of ['commit', 'push']) assert.equal(f.hasGitSub(s), false);
+        assert.equal(f.hasGhSub('pr', 'create'), false);
         assert.match(r.detail, /ci\.yml/);
     });
 
     it('dirty standards checkout -> throws /uncommitted/ before any clone', async () => {
         const f = fakeRunner({ status: ' M tooling/x\n' });
         await assert.rejects(sync(opts(f)), /uncommitted/);
-        assert.equal(f.ghSub('repo', 'clone'), false);
+        assert.equal(f.hasGhSub('repo', 'clone'), false);
     });
 
     it('HEAD behind or ahead of origin/main -> throws /does not equal/', async () => {
         const f = fakeRunner({ originMain: 'e'.repeat(40) });
         await assert.rejects(sync(opts(f)), /does not equal origin\/main/);
-        assert.equal(f.ghSub('repo', 'clone'), false);
+        assert.equal(f.hasGhSub('repo', 'clone'), false);
     });
 
     it('ci.yml is written with @<sha> and .standards with the sha', async () => {
@@ -270,6 +280,25 @@ describe('sync', () => {
         assert.ok(ci.includes(`@${NEW_SHA}`));
         assert.ok(!ci.includes('@STANDARDS_SHA'));
         assert.equal(f.written.pin(), `${NEW_SHA}\n`);
+    });
+});
+
+describe('sync nested paths', () => {
+    it('creates .claude/hooks and .claude/skills files missing from the consumer', async () => {
+        const f = fakeRunner({
+            cloneOverrides: {
+                '.claude/hooks/lint-on-edit.mjs': null,
+                '.claude/skills/foundry-review/reference.md': null,
+            },
+        });
+        await sync(opts(f));
+        for (const rel of [
+            '.claude/hooks/lint-on-edit.mjs',
+            '.claude/skills/foundry-review/reference.md',
+        ]) {
+            const std = rel.replace('.claude/', 'claude/');
+            assert.equal(f.written.read(rel), readFileSync(join(REAL_STANDARDS, std), 'utf8'));
+        }
     });
 });
 
@@ -291,7 +320,7 @@ describe('sync preflight fetch', () => {
                 ? { code: 1, stdout: '', stderr: 'offline' }
                 : f.run(cmd, args, o);
         await assert.rejects(sync(opts(f, { run })), /offline/);
-        assert.equal(f.ghSub('repo', 'clone'), false);
+        assert.equal(f.hasGhSub('repo', 'clone'), false);
     });
 });
 
@@ -413,15 +442,15 @@ describe('sync CLI arguments', () => {
     });
 
     it('main returns 2 on usage error without running sync', async () => {
-        let called = false;
+        let isCalled = false;
         const code = await main(['node', 'sync.mjs', '--co-author'], {
             syncFn: async () => {
-                called = true;
+                isCalled = true;
                 return [];
             },
         });
         assert.equal(code, 2);
-        assert.equal(called, false);
+        assert.equal(isCalled, false);
     });
 
     it('main passes parsed args to sync and returns 0', async () => {

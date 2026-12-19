@@ -10,7 +10,9 @@ Consumer path <- standards path:
 | ----------------------------------------------------------------------------------- | --------------------------------------------- |
 | `.claude/rules/<r>.md` for `foundry-api`, `security`, `code-quality`, `git-workflow`, `release-manifest`, `templates-i18n-css` | `claude/rules/<r>.md`                         |
 | `.claude/settings.json`                                                             | `claude/settings.json`                        |
-| `eslint.config.mjs`, `.prettierrc.json`, `.prettierignore`, `.editorconfig`         | `tooling/<same>`                              |
+| `eslint.config.mjs`, `stylelint.config.mjs`, `.prettierrc.json`, `.prettierignore`, `.editorconfig` | `tooling/<same>`                              |
+| `.claude/hooks/lint-on-edit.mjs`                                                    | `claude/hooks/lint-on-edit.mjs`               |
+| `.claude/skills/release-prep/SKILL.md`, `.claude/skills/foundry-review/SKILL.md`, `.claude/skills/foundry-review/reference.md` | `claude/skills/<same>` |
 | `.github/workflows/ci.yml`, `.github/dependabot.yml`                                | `tooling/.github/<same>`                      |
 
 Each consumer also has a `.standards` file: one line holding the 40-character sha of the standards commit it was synced from. `tooling/.github/workflows/ci.yml` contains the literal `@STANDARDS_SHA`; sync replaces it with that sha in the consumer copy. The consumer's CI `standards` job calls the reusable workflow `.github/workflows/check-consumer.yml` at that sha, which checks out the pinned standards and runs `tools/check.mjs` against the consumer (synced files identical, `.standards` valid, `devDependencies` match `versions.json`, paths mentioned in `CLAUDE.md` exist).
@@ -37,6 +39,8 @@ Sync is run by the maintainer only, never against live module mounts: remote con
 2. Update `versions.json` in the same PR and push. `verify` goes green. Merge.
 3. Run `node tools/sync.mjs`. Consumer PRs update `.standards` and the synced files.
 4. Consumer `devDependencies` are not changed by sync. Each consumer PR's `standards` check fails and prints the `npm install -D <pkg>@<version>` command; run it on the PR branch and push.
+
+This set includes the six packages added with the D3 tooling: `eslint-plugin-unicorn`, `eslint-plugin-regexp`, `eslint-plugin-n`, `stylelint`, `stylelint-config-standard` and `prettier-plugin-packagejson`. Consumers must install them and define the scripts the shared config and CI expect: `lint:css` (stylelint) and, for typed-JS repos (`tsconfig.json` with `checkJs: true`), `typecheck`. The `lint-on-edit` hook runs binaries from the consumer's `node_modules/.bin`, so it needs `npm ci` to have been run; without it the hook only prints `lint-on-edit: node_modules missing; run npm ci`. Consumers' `package.json` must also have `"private": true`; otherwise `eslint-plugin-n`'s `no-unpublished-import` flags devDependency imports such as those in `eslint.config.mjs`.
 
 Consumers' Dependabot ignores every `versions.json` package, so versions only move through this flow. These ignores also suppress Dependabot security-update PRs for those packages in consumers; security bumps go through foundry-standards (bump `versions.json` here, then sync). The self-check requires the consumer `dependabot.yml` npm `ignore` names (apart from `fvtt-types`) to equal the `versions.json` keys.
 
