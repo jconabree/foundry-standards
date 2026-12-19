@@ -7,8 +7,10 @@ import {
     PIN_TOKEN,
     RULE_NAMES,
     SCOPED_RULES,
+    SKILL_FILES,
     SYNCED,
     SYNC_COMMENT,
+    SYNC_COMMENT_JS,
     expectedContent,
 } from './lib/synced-files.mjs';
 
@@ -47,6 +49,48 @@ function frontmatterProblems(lines) {
         problems.push('frontmatter has non \'  - "..."\' lines');
     }
     return problems;
+}
+
+function skillFrontmatterProblems(lines) {
+    if (lines[0] !== '---') return ["must start with '---'"];
+    const close = lines.indexOf('---', 1);
+    if (close === -1) return ['frontmatter not closed'];
+    const body = lines.slice(1, close);
+    return ['name', 'description'].some((k) => body.every((l) => !l.startsWith(`${k}:`)))
+        ? ['frontmatter needs name and description']
+        : [];
+}
+
+function checkSyncComments(standardsDir, failures) {
+    const first = 'sync comment must be the first line';
+    for (const rel of [
+        'tooling/eslint.config.mjs',
+        'tooling/stylelint.config.mjs',
+        'claude/hooks/lint-on-edit.mjs',
+    ]) {
+        const path = join(standardsDir, rel);
+        if (existsSync(path) && readFileSync(path, 'utf8').split('\n', 1)[0] !== SYNC_COMMENT_JS) {
+            failures.push(`${rel}: ${first}`);
+        }
+    }
+    for (const file of SKILL_FILES) {
+        const rel = `claude/skills/${file}`;
+        const path = join(standardsDir, rel);
+        if (!existsSync(path)) continue;
+        const lines = readFileSync(path, 'utf8').split('\n');
+        let commentLine = lines[0];
+        if (file.endsWith('SKILL.md')) {
+            const problems = skillFrontmatterProblems(lines);
+            failures.push(...problems.map((p) => `${rel}: ${p}`));
+            const close = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+            commentLine = close === -1 ? undefined : lines[close + 1];
+        }
+        if (commentLine !== SYNC_COMMENT) {
+            failures.push(
+                `${rel}: ${first}${file.endsWith('SKILL.md') ? ' (after frontmatter)' : ''}`,
+            );
+        }
+    }
 }
 
 const PIN_RE = /uses:\s*([^\s@]+)@([0-9a-f]{40})\b/g;
@@ -190,6 +234,7 @@ export function checkStandards(standardsDir) {
         if (!existsSync(join(standardsDir, pair.standards)))
             failures.push(`${pair.standards} missing`);
     }
+    checkSyncComments(standardsDir, failures);
     checkActionPins(standardsDir, failures);
     checkDependabot(standardsDir, versions, failures);
     return failures;

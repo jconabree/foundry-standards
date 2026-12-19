@@ -52,6 +52,7 @@ const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 // Fake runner: records every call and simulates git/gh. Clone copies a fixture consumer into place.
 function fakeRunner({
     status = '',
+    cloneOverrides = {},
     originMain = NEW_SHA,
     diff = ' ci.yml | 2 +-\n',
 
@@ -73,8 +74,11 @@ function fakeRunner({
         if (line === 'git rev-parse HEAD') return ok(`${NEW_SHA}\n`);
         if (cmd === 'gh' && args[0] === 'repo') {
             if (failClone.includes(args[2])) return { code: 1, stdout: '', stderr: 'no access' };
-            cpSync(track(makeConsumer(STANDARDS, OLD_SHA)), args[3], { recursive: true });
+            cpSync(track(makeConsumer(STANDARDS, OLD_SHA, cloneOverrides)), args[3], {
+                recursive: true,
+            });
             written.ci = () => readFileSync(join(args[3], '.github/workflows/ci.yml'), 'utf8');
+            written.read = (rel) => readFileSync(join(args[3], rel), 'utf8');
             written.pin = () => readFileSync(join(args[3], '.standards'), 'utf8');
             return ok();
         }
@@ -276,6 +280,25 @@ describe('sync', () => {
         assert.ok(ci.includes(`@${NEW_SHA}`));
         assert.ok(!ci.includes('@STANDARDS_SHA'));
         assert.equal(f.written.pin(), `${NEW_SHA}\n`);
+    });
+});
+
+describe('sync nested paths', () => {
+    it('creates .claude/hooks and .claude/skills files missing from the consumer', async () => {
+        const f = fakeRunner({
+            cloneOverrides: {
+                '.claude/hooks/lint-on-edit.mjs': null,
+                '.claude/skills/foundry-review/reference.md': null,
+            },
+        });
+        await sync(opts(f));
+        for (const rel of [
+            '.claude/hooks/lint-on-edit.mjs',
+            '.claude/skills/foundry-review/reference.md',
+        ]) {
+            const std = rel.replace('.claude/', 'claude/');
+            assert.equal(f.written.read(rel), readFileSync(join(REAL_STANDARDS, std), 'utf8'));
+        }
     });
 });
 
