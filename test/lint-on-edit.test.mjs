@@ -125,7 +125,23 @@ describe('lint-on-edit', () => {
         const file = write(dir, 'data.json', '{ "a": }\n');
         const r = runHook(dir, edit(file));
         assert.equal(r.code, 2, r.stderr);
-        assert.match(r.stderr, /^data\.json:/u);
+        assert.match(r.stderr, /^data\.json:\d+:\d+ \S+ /u);
+    });
+
+    it('json with a comment is reported', () => {
+        const dir = fixture();
+        const file = write(dir, 'module.json', '{ "id": "x" // c\n}\n');
+        const r = runHook(dir, edit(file));
+        assert.equal(r.code, 2, r.stderr);
+        assert.match(r.stderr, /^module\.json:\d+:\d+ json /mu);
+    });
+
+    it('tsconfig json comments are allowed', () => {
+        const dir = fixture();
+        const file = write(dir, 'tsconfig.json', '{\n  // comment\n  "compilerOptions": {}\n}\n');
+        const r = runHook(dir, edit(file));
+        assert.equal(r.code, 0, r.stderr);
+        assert.equal(r.stderr, '');
     });
 
     it('skipped paths', () => {
