@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import nodePath from 'node:path';
 
-const { extname, isAbsolute, join, relative, resolve, sep } = nodePath;
+const { basename, extname, isAbsolute, join, relative, resolve, sep } = nodePath;
 
 const TOOL_TIMEOUT_MS = 12_000;
 const MAX_PROBLEMS = 20;
@@ -108,12 +108,32 @@ function stylelint(project, file) {
         }));
 }
 
+function jsonProblems(file, rel) {
+    const base = basename(file);
+    const jsonc = /^(?:ts|js)config.*\.json$/u.test(base) || rel.split(sep).includes('.vscode');
+    if (jsonc) return [];
+    const text = readFileSync(file, 'utf8');
+    try {
+        JSON.parse(text);
+        return [];
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const lc = /line (\d+) column (\d+)/u.exec(message);
+        if (lc) return [{ line: lc[1], column: lc[2], rule: 'json', message }];
+        const pos = /position (\d+)/u.exec(message);
+        if (!pos) return [{ line: 1, column: 1, rule: 'json', message }];
+        const before = text.slice(0, Number(pos[1])).split('\n');
+        return [{ line: before.length, column: before.at(-1).length + 1, rule: 'json', message }];
+    }
+}
+
 function collect(project, file, rel) {
     const ext = extname(file);
     const linter = LINTERS[ext];
     const problems = prettier(project, file, rel, linter !== undefined);
     if (linter === 'eslint') problems.push(...eslint(project, file));
     else if (linter === 'stylelint') problems.push(...stylelint(project, file));
+    if (ext === '.json' && problems.length === 0) problems.push(...jsonProblems(file, rel));
     return problems;
 }
 
