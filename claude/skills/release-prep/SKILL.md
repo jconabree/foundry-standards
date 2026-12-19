@@ -21,7 +21,7 @@ Prepares a release PR, then (after the user merges it) a **draft** release. Neve
    - `module.json` is valid JSON and still contains `#{VERSION}#`, `#{URL}#`, `#{MANIFEST}#`, `#{DOWNLOAD}#` (no hard-coded version or URL);
    - the README shield badges `Foundry-vN` (top lines of `README.md`) match `compatibility.minimum` and `compatibility.verified` (currently v13 and v14);
    - a dnd5e relationship, if present, keeps its own `compatibility` (`minimum` 5.3.3, `verified` a 6.x), never 13/14;
-   - every path in `module.json` `esmodules`, `scripts`, `styles`, `languages[].path`, `packs[].path` is covered by the `zip` step in `.github/workflows/main.yml`. TypeScript repos build first and zip `dist/` (manifest paths start with `dist/`); JS repos zip the listed top-level folders (`scripts/`, `styles/`, `languages/`) from the repo root. The workflow's "Verify Archive Contents" step enforces the same at release time; check it statically here;
+   - every path in `module.json` `esmodules`, `scripts`, `styles`, `languages[].path`, `packs[].path` is covered by the `zip` step in `.github/workflows/main.yml`. Read that repo's own `zip` command to see what it includes (TypeScript repos build first and zip `dist/`; JS repos list their own folders, which differ per repo). `zip` only warns about missing paths, so this check matters. Some repos' workflows also have a "Verify Archive Contents" step, but not all do, so always check statically;
    - `npm run check` exits 0 (run on its own).
 5. **PR.** Commit `Release vX.Y.Z` on the branch, `git push -u origin release/vX.Y.Z`, then `gh pr create` with the changelog section in the body. Give the user the PR URL and stop; the user merges.
 
