@@ -1,0 +1,9 @@
+{
+  // "checkJs": true
+  "compilerOptions": {
+    "allowJs": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["scripts/**/*.js"]
+}

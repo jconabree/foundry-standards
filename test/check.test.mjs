@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import nodePath from 'node:path';
 import { after, describe, it } from 'node:test';
 import { checkConsumer, checkStandards } from '../tools/check.mjs';
 import { makeConsumer, removeDir } from './helpers/make-consumer.mjs';
+
+const { join, resolve } = nodePath;
 
 const STANDARDS = resolve(import.meta.dirname, '..');
 const SHA = 'a'.repeat(40);
@@ -32,7 +34,9 @@ function standardsCopy() {
     return dir;
 }
 
-after(() => dirs.forEach(removeDir));
+after(() => {
+    for (const dir of dirs) removeDir(dir);
+});
 
 describe('checkConsumer', () => {
     it('clean consumer has no failures', () => {
@@ -59,7 +63,7 @@ describe('checkConsumer', () => {
     it('flags ci.yml pinned to another sha', () => {
         const ci = readFileSync(join(STANDARDS, 'tooling/.github/workflows/ci.yml'), 'utf8');
         const r = run({
-            '.github/workflows/ci.yml': ci.replaceAll('@STANDARDS_SHA', `@${OTHER_SHA}`),
+            '.github/workflows/ci.yml': ci.replaceAll('@STANDARDS_SHA', () => `@${OTHER_SHA}`),
         });
         assert.match(r.failures.join('\n'), /ci\.yml differs/);
     });
@@ -70,7 +74,7 @@ describe('checkConsumer', () => {
         const r = run({
             '.standards': `${OTHER_SHA}\n`,
             '.claude/rules/security.md': `${rule}x`,
-            '.github/workflows/ci.yml': ci.replaceAll('@STANDARDS_SHA', `@${SHA}`),
+            '.github/workflows/ci.yml': ci.replaceAll('@STANDARDS_SHA', () => `@${SHA}`),
         });
         assert.ok(r.failures.some((f) => /ci\.yml differs/.test(f)));
         assert.ok(r.failures.some((f) => /security\.md differs/.test(f)));
@@ -97,7 +101,7 @@ describe('checkConsumer', () => {
     });
 
     it('checks typescript only when listed', () => {
-        assert.ok(!run({}).failures.some((f) => /typescript/.test(f)));
+        assert.ok(run({}).failures.every((f) => !/typescript/.test(f)));
         const r = run({ 'package.json': pkg({ typescript: '6.0.3' }) });
         assert.match(r.failures.join('\n'), /typescript 6\.0\.3 ≠ ~6\.0\.3/);
     });
@@ -225,17 +229,21 @@ describe('checkStandards', () => {
     });
 });
 
+const edit = (dir, rel, fn) => {
+    const p = join(dir, rel);
+    writeFileSync(p, fn(readFileSync(p, 'utf8')));
+};
+
 describe('checkStandards action pins and ignores', () => {
     const ciPath = 'tooling/.github/workflows/ci.yml';
-    const edit = (dir, rel, fn) => {
-        const p = join(dir, rel);
-        writeFileSync(p, fn(readFileSync(p, 'utf8')));
-    };
 
     it('flags ci.yml pin differing from verify.yml', () => {
         const dir = standardsCopy();
         edit(dir, ciPath, (t) =>
-            t.replaceAll(/actions\/checkout@[0-9a-f]{40}/g, `actions/checkout@${'e'.repeat(40)}`),
+            t.replaceAll(
+                /actions\/checkout@[0-9a-f]{40}/g,
+                () => `actions/checkout@${'e'.repeat(40)}`,
+            ),
         );
         assert.match(
             checkStandards(dir).join('\n'),
@@ -248,7 +256,7 @@ describe('checkStandards action pins and ignores', () => {
         edit(dir, '.github/workflows/check-consumer.yml', (t) =>
             t.replaceAll(
                 /actions\/setup-node@[0-9a-f]{40}/g,
-                `actions/setup-node@${'e'.repeat(40)}`,
+                () => `actions/setup-node@${'e'.repeat(40)}`,
             ),
         );
         assert.match(
@@ -274,12 +282,12 @@ describe('checkStandards action pins and ignores', () => {
     });
 });
 
-describe('check CLI summary line', () => {
-    const cli = (dir) =>
-        spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), dir, '--standards', STANDARDS], {
-            encoding: 'utf8',
-        });
+const cli = (dir) =>
+    spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), dir, '--standards', STANDARDS], {
+        encoding: 'utf8',
+    });
 
+describe('check CLI summary line', () => {
     it('prints OK <dir> after the always-loaded line when clean', () => {
         const dir = makeConsumer(STANDARDS, execHead());
         dirs.push(dir);
@@ -298,24 +306,24 @@ describe('check CLI summary line', () => {
     });
 });
 
-describe('check CLI usage errors', () => {
-    const cli = (...args) =>
-        spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), ...args], { encoding: 'utf8' });
+const cliArgs = (...args) =>
+    spawnSync('node', [join(STANDARDS, 'tools/check.mjs'), ...args], { encoding: 'utf8' });
 
+describe('check CLI usage errors', () => {
     it('--standards without a value -> usage error, exit 2', () => {
-        const r = cli('somedir', '--standards');
+        const r = cliArgs('somedir', '--standards');
         assert.equal(r.status, 2);
         assert.match(r.stderr, /usage/);
     });
 
     it('--standards followed by another flag -> usage error, exit 2', () => {
-        const r = cli('--standards', '--self');
+        const r = cliArgs('--standards', '--self');
         assert.equal(r.status, 2);
         assert.match(r.stderr, /usage/);
     });
 
     it('--self combined with --standards -> usage error, exit 2', () => {
-        const r = cli('--self', '--standards', STANDARDS);
+        const r = cliArgs('--self', '--standards', STANDARDS);
         assert.equal(r.status, 2);
         assert.match(r.stderr, /usage/);
     });

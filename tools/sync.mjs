@@ -1,11 +1,12 @@
-#!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import nodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkConsumer } from './check.mjs';
 import { SYNCED, expectedContent } from './lib/synced-files.mjs';
+
+const { dirname, join, resolve } = nodePath;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ATTRIBUTION = '🤖 Generated with [Claude Code](https://claude.com/claude-code)';
@@ -29,14 +30,20 @@ async function must(run, cmd, args, opts) {
     return r.stdout;
 }
 
+async function mustTrimmed(run, cmd, args, opts) {
+    const out = await must(run, cmd, args, opts);
+    return out.trim();
+}
+
 async function preflight(run, standardsDir) {
     const cwd = standardsDir;
-    if ((await must(run, 'git', ['status', '--porcelain'], { cwd })).trim() !== '') {
+    const status = await mustTrimmed(run, 'git', ['status', '--porcelain'], { cwd });
+    if (status !== '') {
         throw new Error('standards checkout has uncommitted changes; commit or stash first');
     }
     await must(run, 'git', ['fetch', 'origin'], { cwd });
-    const head = (await must(run, 'git', ['rev-parse', 'HEAD'], { cwd })).trim();
-    const main = (await must(run, 'git', ['rev-parse', 'origin/main'], { cwd })).trim();
+    const head = await mustTrimmed(run, 'git', ['rev-parse', 'HEAD'], { cwd });
+    const main = await mustTrimmed(run, 'git', ['rev-parse', 'origin/main'], { cwd });
     if (head !== main) {
         throw new Error('standards HEAD does not equal origin/main; push or pull before syncing');
     }
@@ -45,15 +52,20 @@ async function preflight(run, standardsDir) {
 
 function selectConsumers(consumers, names) {
     if (!names?.length) return consumers;
-    const unknown = names.filter(
-        (n) => !consumers.some((c) => c.dir === n || c.repo === n || c.repo.endsWith(`/${n}`)),
+    const unknown = names.filter((n) =>
+        consumers.every((c) => !(c.dir === n || c.repo === n || c.repo.endsWith(`/${n}`))),
     );
-    if (unknown.length) throw new Error(`unknown repo: ${unknown.join(', ')}`);
+    if (unknown.length > 0) throw new Error(`unknown repo: ${unknown.join(', ')}`);
     return consumers.filter((c) => names.some((n) => c.dir === n || c.repo === n));
 }
 
 async function readOldPin(git) {
-    const r = await git(['show', 'origin/main:.standards']).catch(() => '');
+    let r = '';
+    try {
+        r = await git(['show', 'origin/main:.standards']);
+    } catch {
+        // No pin on origin/main yet.
+    }
     return /^[0-9a-f]{40}\n$/.test(r) ? r.trim() : undefined;
 }
 
@@ -73,11 +85,22 @@ function prBody({ files, oldPin, sha, mismatches }) {
     const link = oldPin
         ? `${STANDARDS_URL}/compare/${oldPin}...${sha}`
         : `${STANDARDS_URL}/commit/${sha}`;
-    const lines = ['Syncs shared standards files.', '', '## Changed files', ''];
-    lines.push(...files.map((f) => `- \`${f}\``), '', `Standards changes: ${link}`);
-    if (mismatches.length) {
-        lines.push('', '## Version mismatches (fix separately)', '');
-        lines.push(...mismatches.map((m) => `- ${m}`));
+    const lines = [
+        'Syncs shared standards files.',
+        '',
+        '## Changed files',
+        '',
+        ...files.map((f) => `- \`${f}\``),
+        '',
+        `Standards changes: ${link}`,
+    ];
+    if (mismatches.length > 0) {
+        lines.push(
+            '',
+            '## Version mismatches (fix separately)',
+            '',
+            ...mismatches.map((m) => `- ${m}`),
+        );
     }
     return [...lines, '', ATTRIBUTION].join('\n');
 }
@@ -85,10 +108,10 @@ function prBody({ files, oldPin, sha, mismatches }) {
 // Stages synced paths, returns the staged diff vs base. git is a function: (...args) => run('git', ...)
 async function stage(git, paths, base) {
     await git(['add', '--', ...paths]);
-    const stat = (await git(['diff', '--cached', '--stat', base])).trim();
-    const files = (await git(['diff', '--cached', '--name-only', base]))
-        .split('\n')
-        .filter(Boolean);
+    const statOutput = await git(['diff', '--cached', '--stat', base]);
+    const namesOutput = await git(['diff', '--cached', '--name-only', base]);
+    const stat = statOutput.trim();
+    const files = namesOutput.split('\n').filter(Boolean);
     return { stat, files };
 }
 
@@ -101,7 +124,7 @@ async function commitIfNeeded(run, gitArgs, { shortSha, coAuthor }, paths = []) 
     if (quiet.code === 0) return;
     const trailer = coAuthor ? `\n\nCo-Authored-By: ${coAuthor}` : '';
     const message = `Sync standards to ${shortSha}${trailer}`;
-    const tail = paths.length ? ['--', ...paths] : [];
+    const tail = paths.length > 0 ? ['--', ...paths] : [];
     await must(run, 'git', [...gitArgs.prefix, 'commit', '-m', message, ...tail], gitArgs.opts);
 }
 
@@ -111,8 +134,13 @@ async function syncRemote(ctx, consumer) {
     const git = (args) => must(run, 'git', args, { cwd });
     await must(run, 'gh', ['repo', 'clone', consumer.repo, cwd]);
     const remote = await git(['ls-remote', '--heads', 'origin', branch]);
-    if (remote.trim() !== '') await git(['checkout', '-B', branch, `origin/${branch}`]);
-    else await git(['checkout', '-b', branch, 'origin/main']);
+    const isNewBranch = remote.trim() === '';
+    await git([
+        'checkout',
+        isNewBranch ? '-b' : '-B',
+        branch,
+        isNewBranch ? 'origin/main' : `origin/${branch}`,
+    ]);
     const oldPin = await readOldPin(git);
     const paths = writeSynced(cwd, standardsDir, sha);
     const { stat, files } = await stage(git, paths, 'origin/main');
@@ -133,37 +161,35 @@ async function syncRemote(ctx, consumer) {
     await git(['push', '-u', 'origin', branch]);
     let number;
     let url;
-    let created = false;
+    let isCreated = false;
     if (list.length > 0) {
         number = String(list[0].number);
         await must(run, 'gh', ['pr', 'edit', number, '--body', body], { cwd });
         url = `https://github.com/${consumer.repo}/pull/${number}`;
     } else {
-        url = (
-            await must(
-                run,
-                'gh',
-                [
-                    'pr',
-                    'create',
-                    '--base',
-                    'main',
-                    '--head',
-                    branch,
-                    '--title',
-                    `Sync standards to ${shortSha}`,
-                    '--body',
-                    body,
-                ],
-                { cwd },
-            )
-        ).trim();
+        url = await mustTrimmed(
+            run,
+            'gh',
+            [
+                'pr',
+                'create',
+                '--base',
+                'main',
+                '--head',
+                branch,
+                '--title',
+                `Sync standards to ${shortSha}`,
+                '--body',
+                body,
+            ],
+            { cwd },
+        );
         number = /\/pull\/(\d+)/.exec(url)?.[1];
-        created = true;
+        isCreated = true;
     }
     if (!number) return { status: 'pr', detail: 'pr created', url };
     const warnings = await supersedeOlder(run, cwd, branch, number);
-    const detail = `pr #${number}${created ? '' : ' (updated)'}${warnings}`;
+    const detail = `pr #${number}${isCreated ? '' : ' (updated)'}${warnings}`;
     return { status: 'pr', detail, url };
 }
 
@@ -210,18 +236,19 @@ async function supersedeOlder(run, cwd, branch, number) {
             );
             if (r.code !== 0) failed.push(`#${p.number}`);
         }
-        return failed.length ? ` (could not close ${failed.join(', ')})` : '';
-    } catch (err) {
-        return ` (could not list older PRs: ${err.message})`;
+        return failed.length > 0 ? ` (could not close ${failed.join(', ')})` : '';
+    } catch (error) {
+        return ` (could not list older PRs: ${error.message})`;
     }
 }
 
 async function syncLocal(ctx, consumer) {
     const { run, standardsDir, sha, branch, dryRun, umbrellaDir } = ctx;
     const cwd = join(umbrellaDir, consumer.dir);
-    const git = (args) => must(run, 'git', ['-C', cwd, ...args]);
     if (dryRun) return { status: 'dry-run', detail: `would commit ${branch} in ${cwd}` };
-    if ((await git(['status', '--porcelain'])).trim() !== '') {
+    const git = (args) => must(run, 'git', ['-C', cwd, ...args]);
+    const status = await git(['status', '--porcelain']);
+    if (status.trim() !== '') {
         throw new Error(`${cwd} has uncommitted or staged changes; commit or stash first`);
     }
     const exists = await run('git', ['-C', cwd, 'rev-parse', '--verify', '--quiet', branch]);
@@ -243,9 +270,9 @@ export async function sync({
     coAuthor,
 }) {
     const consumers = JSON.parse(readFileSync(join(standardsDir, 'consumers.json'), 'utf8'));
-    const named = repos?.length > 0;
-    const selected = selectConsumers(consumers, repos).filter((c) => named || c.remote);
-    const skipped = named
+    const isNamed = repos?.length > 0;
+    const selected = selectConsumers(consumers, repos).filter((c) => isNamed || c.remote);
+    const skipped = isNamed
         ? []
         : consumers
               .filter((c) => !c.remote)
@@ -272,8 +299,8 @@ export async function sync({
         try {
             const r = await (consumer.remote ? syncRemote : syncLocal)(ctx, consumer);
             results.push({ repo: consumer.repo, ...r });
-        } catch (err) {
-            results.push({ repo: consumer.repo, status: 'failed', detail: err.message });
+        } catch (error) {
+            results.push({ repo: consumer.repo, status: 'failed', detail: error.message });
         }
     }
     if (!tmpRoot) rmSync(root, { recursive: true, force: true });
@@ -294,7 +321,7 @@ export function parseArgs(args) {
     }
     const known = new Set(['--dry-run', '--co-author']);
     const unknown = args.filter((a) => a.startsWith('--') && !known.has(a));
-    if (unknown.length) throw new UsageError(`unknown option: ${unknown.join(', ')}`);
+    if (unknown.length > 0) throw new UsageError(`unknown option: ${unknown.join(', ')}`);
     return {
         dryRun: args.includes('--dry-run'),
         coAuthor,
@@ -310,9 +337,9 @@ export async function main(argv, { syncFn = sync } = {}) {
     let parsed;
     try {
         parsed = parseArgs(argv.slice(2));
-    } catch (err) {
-        if (!(err instanceof UsageError)) throw err;
-        process.stderr.write(`${err.message}\n${USAGE}`);
+    } catch (error) {
+        if (!(error instanceof UsageError)) throw error;
+        process.stderr.write(`${error.message}\n${USAGE}`);
         return 2;
     }
     try {
@@ -327,15 +354,16 @@ export async function main(argv, { syncFn = sync } = {}) {
             process.stdout.write(
                 `${r.repo} | ${r.status} | ${r.detail.replaceAll('\n', '; ')}${url}\n`,
             );
-            if (r.diff) process.stdout.write(`${r.diff.replace(/\n?$/, '\n')}`);
+            if (r.diff) process.stdout.write(r.diff.replace(/\n?$/, '\n'));
         }
         return results.some((r) => r.status === 'failed') ? 1 : 0;
-    } catch (err) {
-        process.stderr.write(`${err.message}\n`);
+    } catch (error) {
+        process.stderr.write(`${error.message}\n`);
         return 1;
     }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    // eslint-disable-next-line unicorn/no-top-level-side-effects -- entry-point guard: run main() only when executed directly
     process.exitCode = await main(process.argv);
 }
