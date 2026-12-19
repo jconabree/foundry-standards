@@ -9,7 +9,7 @@ FIX="$ROOT/test/lint-fixtures"
 CONFIG="$ROOT/tooling/eslint.config.mjs"
 FAILS=0; PASSES=0
 TMP="$(mktemp -d)"
-cleanup() { rm -rf "$TMP" "$FIX/ts/eslint.config.mjs"; }
+cleanup() { rm -rf "$TMP" "$FIX/ts/eslint.config.mjs" "$FIX/typed-js/eslint.config.mjs" "$FIX/typed-js-commented/eslint.config.mjs"; }
 trap cleanup EXIT
 
 [ -f "$CONFIG" ] || { echo "FAIL tooling/eslint.config.mjs: config not found"; exit 1; }
@@ -23,6 +23,9 @@ ln -s "$ROOT/node_modules/@eslint/js" "$TMP/js/node_modules/@eslint/js"
 ln -s "$ROOT/node_modules/@eslint-community/eslint-plugin-eslint-comments" \
     "$TMP/js/node_modules/@eslint-community/eslint-plugin-eslint-comments"
 ln -s "$ROOT/node_modules/globals" "$TMP/js/node_modules/globals"
+for plugin in eslint-plugin-unicorn eslint-plugin-regexp eslint-plugin-n; do
+    ln -s "$ROOT/node_modules/$plugin" "$TMP/js/node_modules/$plugin"
+done
 cp "$CONFIG" "$TMP/js/eslint.config.mjs"
 cp "$FIX"/bad/*.js "$FIX"/good/*.js "$TMP/js/scripts/"
 # Files outside scripts/ (Node tooling): every JS/MJS/CJS file must get the shared rules too.
@@ -31,6 +34,9 @@ cp -R "$FIX"/bad/elsewhere/. "$FIX"/good/elsewhere/. "$TMP/js/elsewhere/"
 
 # TS sandbox: the real ts/ dir (tsconfig.json present) with the config copied in.
 cp "$CONFIG" "$FIX/ts/eslint.config.mjs"
+# Typed-JS sandboxes: tsconfig.json with checkJs true (typed) and only a commented-out checkJs (plain JS).
+cp "$CONFIG" "$FIX/typed-js/eslint.config.mjs"
+cp "$CONFIG" "$FIX/typed-js-commented/eslint.config.mjs"
 
 # check <dir> <glob-args...>: runs ESLint, then asserts per file.
 check() {
@@ -81,12 +87,17 @@ JS_EXPECT=(); TS_EXPECT=()
 for f in "$FIX"/bad/*.js "$FIX"/good/*.js; do [ -f "$f" ] && JS_EXPECT+=("scripts/$(basename "$f")"); done
 for d in bad good; do while IFS= read -r f; do JS_EXPECT+=("elsewhere/$f"); done < <(cd "$FIX/$d/elsewhere" 2>/dev/null && find . -type f | sed 's#^\./##'); done
 for f in "$FIX"/ts/src/*.ts; do [ -f "$f" ] && TS_EXPECT+=("src/$(basename "$f")"); done
-for d in bad good ts/src; do
+TYPED_EXPECT=(); COMMENTED_EXPECT=()
+for f in "$FIX"/typed-js/scripts/*.js; do [ -f "$f" ] && TYPED_EXPECT+=("scripts/$(basename "$f")"); done
+for f in "$FIX"/typed-js-commented/scripts/*.js; do [ -f "$f" ] && COMMENTED_EXPECT+=("scripts/$(basename "$f")"); done
+for d in bad good ts/src typed-js/scripts typed-js-commented/scripts; do
     ls "$FIX/$d" >/dev/null 2>&1 || { echo "FAIL fixture dir missing: $d"; FAILS=$((FAILS+1)); }
 done
 
 check "$TMP/js" "${JS_EXPECT[@]}"
 check "$FIX/ts" "${TS_EXPECT[@]}"
+check "$FIX/typed-js" "${TYPED_EXPECT[@]}"
+check "$FIX/typed-js-commented" "${COMMENTED_EXPECT[@]}"
 
 echo "PASS $PASSES"
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS failure(s)"; exit 1; fi

@@ -1,0 +1,10 @@
+{
+  // checkJs enables type-aware linting of scripts/**/*.js
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["scripts/**/*.js"]
+}

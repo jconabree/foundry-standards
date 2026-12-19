@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import nodePath from 'node:path';
+
+const { join } = nodePath;
 
 export const RULE_NAMES = [
     'foundry-api',
@@ -31,6 +33,7 @@ export const SYNCED = Object.freeze([
 
 export function expectedContent(standardsDir, pair, sha) {
     const bytes = readFileSync(join(standardsDir, pair.standards));
-    if (pair.consumer !== CI_PATH) return bytes;
-    return Buffer.from(bytes.toString('utf8').replaceAll(PIN_TOKEN, `@${sha}`));
+    return pair.consumer === CI_PATH
+        ? Buffer.from(bytes.toString('utf8').replaceAll(PIN_TOKEN, () => `@${sha}`))
+        : bytes;
 }

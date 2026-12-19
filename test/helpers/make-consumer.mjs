@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import nodePath from 'node:path';
 import { SYNCED, expectedContent } from '../../tools/lib/synced-files.mjs';
+
+const { dirname, join } = nodePath;
 
 const TS_PACKAGES = new Set(['typescript', 'typescript-eslint']);
 
