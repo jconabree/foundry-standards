@@ -17,8 +17,8 @@ Source of truth for shared Claude rules, lint/format config and CI files used by
 
 ## Layout
 
-- `claude/`: rules and `settings.json` synced to consumers' `.claude/`.
-- `tooling/`: lint/format/editor config and `.github/` files synced to consumers.
+- `claude/`: rules, `settings.json`, `hooks/lint-on-edit.mjs` and `skills/` (`release-prep`, `foundry-review`) synced to consumers' `.claude/`.
+- `tooling/`: ESLint/stylelint/Prettier/editor config and `.github/` files synced to consumers.
 - `.github/`: this repo's own `verify` and reusable `check-consumer` workflows and Dependabot config (not synced).
 - `tools/`: `check.mjs`, `sync.mjs`, `lib/synced-files.mjs` (the file map).
 - `consumers.json`, `versions.json`, `test/`.

@@ -211,6 +211,49 @@ describe('checkStandards', () => {
         assert.match(f, /security\.md has 101 lines/);
     });
 
+    it('flags SKILL.md without name or description', () => {
+        const dir = standardsCopy();
+        const file = join(dir, 'claude/skills/release-prep/SKILL.md');
+        const text = readFileSync(file, 'utf8').replace(/^description:.*\n/m, '');
+        writeFileSync(file, text);
+        assert.match(
+            checkStandards(dir).join('\n'),
+            /release-prep\/SKILL\.md: frontmatter needs name and description/,
+        );
+    });
+
+    for (const [rel, re] of [
+        [
+            'claude/hooks/lint-on-edit.mjs',
+            /claude\/hooks\/lint-on-edit\.mjs: sync comment must be the first line/,
+        ],
+        [
+            'tooling/stylelint.config.mjs',
+            /tooling\/stylelint\.config\.mjs: sync comment must be the first line/,
+        ],
+        [
+            'claude/skills/foundry-review/reference.md',
+            /reference\.md: sync comment must be the first line/,
+        ],
+        [
+            'claude/skills/foundry-review/SKILL.md',
+            /foundry-review\/SKILL\.md: sync comment must be the first line/,
+        ],
+    ]) {
+        it(`flags synced file without its sync comment: ${rel}`, () => {
+            const dir = standardsCopy();
+            const file = join(dir, rel);
+            const text = readFileSync(file, 'utf8');
+            writeFileSync(file, text.replace(/^.*Managed by jconabree.*\n/m, ''));
+            assert.match(checkStandards(dir).join('\n'), re);
+        });
+    }
+
+    it('flags a missing synced skill in a consumer', () => {
+        const r = run({ '.claude/skills/foundry-review/reference.md': null });
+        assert.match(r.failures.join('\n'), /reference\.md missing/);
+    });
+
     it('flags package.json out of step with versions.json', () => {
         const dir = standardsCopy();
         const p = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
