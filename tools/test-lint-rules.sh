@@ -94,7 +94,7 @@ for f in "$FIX"/ts/src/*.ts; do [ -f "$f" ] && TS_EXPECT+=("src/$(basename "$f")
 TYPED_EXPECT=(); COMMENTED_EXPECT=()
 for f in "$FIX"/typed-js/scripts/*.js; do [ -f "$f" ] && TYPED_EXPECT+=("scripts/$(basename "$f")"); done
 for f in "$FIX"/typed-js-commented/scripts/*.js; do [ -f "$f" ] && COMMENTED_EXPECT+=("scripts/$(basename "$f")"); done
-for d in bad good ts/src typed-js/scripts typed-js-commented/scripts; do
+for d in bad good good/test ts/src typed-js/scripts typed-js-commented/scripts; do
     ls "$FIX/$d" >/dev/null 2>&1 || { echo "FAIL fixture dir missing: $d"; FAILS=$((FAILS+1)); }
 done
 
