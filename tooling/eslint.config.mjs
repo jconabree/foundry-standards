@@ -181,6 +181,8 @@ const config = [
         ignores: JS_FILES,
     },
     { ...n.configs['flat/recommended-script'], files: NODE_CJS_FILES },
+    // Tests import build output (../dist/...) that does not exist at lint time; `node --test` fails on a missing import anyway.
+    { files: ['test/**'], rules: { 'n/no-missing-import': 'off' } },
     {
         files: JS_FILES,
         languageOptions: {

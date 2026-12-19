@@ -31,6 +31,9 @@ cp "$FIX"/bad/*.js "$FIX"/good/*.js "$TMP/js/scripts/"
 # Files outside scripts/ (Node tooling): every JS/MJS/CJS file must get the shared rules too.
 mkdir -p "$TMP/js/elsewhere"
 cp -R "$FIX"/bad/elsewhere/. "$FIX"/good/elsewhere/. "$TMP/js/elsewhere/"
+# test/ at the sandbox root: the config's test/** override only matches there (tests may import dist/).
+mkdir -p "$TMP/js/test"
+cp -R "$FIX"/good/test/. "$TMP/js/test/"
 
 # TS sandbox: the real ts/ dir (tsconfig.json present) with the config copied in.
 cp "$CONFIG" "$FIX/ts/eslint.config.mjs"
@@ -57,7 +60,7 @@ let pass = 0, fail = 0;
 const byFile = new Map(results.map((r) => [path.relative(dir, r.filePath), r.messages]));
 const describe = (m) => m.map((x) => x.ruleId ?? ("null:" + x.message.slice(0, 40))).join(",") || "none";
 for (const [file, messages] of byFile) {
-    if (!/^(scripts|src|elsewhere)\//.test(file) && file !== "eslint.config.mjs") continue;
+    if (!/^(scripts|src|elsewhere|test)\//.test(file) && file !== "eslint.config.mjs") continue;
     const first = fs.existsSync(path.join(dir, file)) ? fs.readFileSync(path.join(dir, file), "utf8").split("\n")[0] : "";
     const m = /^\/\/ expect: (.+)$/.exec(first);
     const expected = m ? m[1].trim() : "no messages";
@@ -86,6 +89,7 @@ console.log("#COUNTS " + pass + " " + fail);
 JS_EXPECT=(); TS_EXPECT=()
 for f in "$FIX"/bad/*.js "$FIX"/good/*.js; do [ -f "$f" ] && JS_EXPECT+=("scripts/$(basename "$f")"); done
 for d in bad good; do while IFS= read -r f; do JS_EXPECT+=("elsewhere/$f"); done < <(cd "$FIX/$d/elsewhere" 2>/dev/null && find . -type f | sed 's#^\./##'); done
+while IFS= read -r f; do JS_EXPECT+=("test/$f"); done < <(cd "$FIX/good/test" 2>/dev/null && find . -type f | sed 's#^\./##')
 for f in "$FIX"/ts/src/*.ts; do [ -f "$f" ] && TS_EXPECT+=("src/$(basename "$f")"); done
 TYPED_EXPECT=(); COMMENTED_EXPECT=()
 for f in "$FIX"/typed-js/scripts/*.js; do [ -f "$f" ] && TYPED_EXPECT+=("scripts/$(basename "$f")"); done
