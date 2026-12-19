@@ -43,3 +43,6 @@ updates:
       - dependency-name: 'prettier'
       - dependency-name: 'typescript-eslint'
       - dependency-name: 'typescript'
+      - dependency-name: 'stylelint'
+      - dependency-name: 'stylelint-config-standard'
+      - dependency-name: 'prettier-plugin-packagejson'

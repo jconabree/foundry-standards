@@ -1,18 +1,15 @@
 {
   "name": "foundry-standards",
   "private": true,
-  "type": "module",
   "description": "Single source of shared standards files for the Foundry VTT module repos.",
-  "engines": {
-    "node": ">=24"
-  },
+  "type": "module",
   "scripts": {
-    "lint": "eslint . --ignore-pattern test/lint-fixtures/",
-    "format:check": "prettier --check . \"!test/lint-fixtures/**\"",
-    "test": "node --test \"test/*.test.mjs\"",
-    "test:lint-rules": "bash tools/test-lint-rules.sh",
+    "check": "npm run check:self && npm run lint && npm run format:check && npm run test && npm run test:lint-rules",
     "check:self": "node tools/check.mjs --self",
-    "check": "npm run check:self && npm run lint && npm run format:check && npm run test && npm run test:lint-rules"
+    "format:check": "prettier --check . \"!test/lint-fixtures/**\" \"!test/style-fixtures/**\"",
+    "lint": "eslint . --ignore-pattern test/lint-fixtures/ --ignore-pattern test/style-fixtures/",
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:lint-rules": "bash tools/test-lint-rules.sh"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
@@ -23,7 +20,13 @@
     "eslint-plugin-unicorn": "81.0.2",
     "globals": "17.15.0",
     "prettier": "3.10.2",
+    "prettier-plugin-packagejson": "3.1.0",
+    "stylelint": "18.2.0",
+    "stylelint-config-standard": "41.1.0",
     "typescript": "~6.0.3",
     "typescript-eslint": "8.74.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
