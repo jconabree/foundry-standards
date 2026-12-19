@@ -1,5 +1,5 @@
 dist/
 node_modules/
 package-lock.json
-**/*.hbs
 **/*.md
+# Templates glimmer cannot parse: <repo>: <path> — <parse error>
