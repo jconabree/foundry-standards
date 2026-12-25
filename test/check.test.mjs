@@ -94,10 +94,11 @@ describe('checkConsumer', () => {
     });
 
     it('flags a wrong eslint version with an install hint', () => {
+        const { eslint } = JSON.parse(readFileSync(join(STANDARDS, 'versions.json'), 'utf8'));
         const r = run({ 'package.json': pkg({ eslint: '10.15.0' }) });
-        const f = r.failures.find((x) => /eslint 10\.15\.0 ≠ 10\.16\.0/.test(x));
+        const f = r.failures.find((x) => x.includes(`eslint 10.15.0 ≠ ${eslint}`));
         assert.ok(f);
-        assert.match(f, /npm install -D eslint@10\.16\.0/);
+        assert.ok(f.includes(`npm install -D eslint@${eslint}`));
     });
 
     it('checks typescript only when listed', () => {
