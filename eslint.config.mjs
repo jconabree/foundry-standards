@@ -171,6 +171,8 @@ const UNICORN_OFF = {
     'unicorn/consistent-class-member-order': 'off',
     // Foundry marks overridable methods with an underscore (_onRender, _prepareContext); #private breaks overriding.
     'unicorn/prefer-private-class-fields': 'off',
+    // Foundry's Collection extends Map but iterates values; the autofix drops `.entries()` after `instanceof Map` and breaks it.
+    'unicorn/prefer-direct-iteration': 'off',
 };
 
 const ALL_CODE_FILES = ['**/*.js', '**/*.mjs', '**/*.cjs', ...TS_FILES];
